@@ -156,7 +156,7 @@ Every path decision below is driven by these values from `backend/src/main/resou
 | `app.post-logout-redirect-uri` | `https://myapp.example.com/gui_epmmFormQuery/page/logged-out` |
 | `server.servlet.session.timeout` | `8h` (cookie: `SameSite=lax`, `Secure`, `HttpOnly`) |
 | `server.servlet.context-path` | **NOT SET — deliberate** |
-| `spring.security.oauth2...user-name-attribute` | `preferred_username` |
+| `spring.security.oauth2...user-name-attribute` | `sub` (review F15 — the OIDC `sub` keys the token store; `preferred_username` is exposed only as the display name by `UserInfoService`) |
 
 **The "no context-path" rule.** Because `server.servlet.context-path` is empty, Tomcat hands the **full** URL — including `/gui_epmmFormQuery` — to Spring Security and the DispatcherServlet. Every protected pattern in `SecurityConfig` is therefore built as `contextPrefix + "/..."`, and `oauth2Login` needs two explicit overrides that Spring would otherwise default to un-prefixed paths:
 
@@ -280,7 +280,7 @@ Entirely Keycloak-side. On success it creates its **SSO session** (its own cooki
 
 1. Verifies `state` against the value saved in the session (Phase 2 — **same pod required**, see §4).
 2. Exchanges the code server-to-server: `POST /token` with `client_id` + `client_secret` (confidential client — the secret never touches the browser).
-3. Validates the `id_token` (signature via JWKS, `exp`, `aud`, `nonce`); maps `preferred_username` to `Authentication.getName()`.
+3. Validates the `id_token` (signature via JWKS, `exp`, `aud`, `nonce`); maps the `sub` claim to `Authentication.getName()` (`user-name-attribute: sub`, review F15 — OIDC forbids relying on `preferred_username` being stable/unique; it is surfaced only as the display name by `UserInfoService`).
 4. Stores the `OAuth2AuthorizedClient` (access + refresh token) via `AuthenticatedPrincipalOAuth2AuthorizedClientRepository` → **`InMemoryOAuth2AuthorizedClientService`**, keyed by `("keycloak", principalName)` — *not* by session. That is what lets the scheduler and multiple tabs share one token set (§2A).
 5. Invokes `LoginSuccessHandler` (extends `SavedRequestAwareAuthenticationSuccessHandler`), which:
    - sets the hint cookie: `ea_login_hint=1`, `Max-Age=2592000` (30 d), `Path=/gui_epmmFormQuery`, `HttpOnly`, `Secure` (configurable via `app.silent-auth.cookie-secure` for plain-HTTP local dev);
@@ -304,13 +304,13 @@ InMemoryOAuth2AuthorizedClientService                   (one ConcurrentHashMap f
 
 (Only an *anonymous* principal would make the adapter fall back to session storage — that never happens behind `oauth2Login`.)
 
-One map entry looks like this — `principalName` is `Authentication.getName()`, i.e. the `preferred_username` claim per `application.yml`:
+One map entry looks like this — `principalName` is `Authentication.getName()`, i.e. the OIDC `sub` claim per `application.yml` (`user-name-attribute: sub`, review F15). `sub` is really an opaque UUID; the `"alice"` below is a readable stand-in (the human-friendly `preferred_username` is the *display* name, surfaced by `UserInfoService`):
 
 ```text
 // ── KEY ──────────────────────────────────────────────────────────────
 OAuth2AuthorizedClientId {
   clientRegistrationId : "keycloak"        // spring.security.oauth2.client.registration.keycloak
-  principalName        : "alice"           // preferred_username — NOT a session id
+  principalName        : "alice"           // = Authentication.getName() = OIDC sub (readable stand-in for a UUID) — NOT a session id
 }
 
 // ── VALUE ────────────────────────────────────────────────────────────
@@ -338,7 +338,7 @@ Why the principal key (not the session) matters — every consumer that knows th
 | `TokenRefreshFilter` (per request) | `loadAuthorizedClient("keycloak", auth.getName())` | Yes — it has the request |
 | WebClient beans (outgoing calls) | shared manager → same key | Unreliable — background threads lack a request context |
 | `ScheduledTokenRefreshTask` (60 s) | iterates `SessionRegistry` principals → same key per user | Impossible — a scheduler has no HTTP session at all |
-| Second tab / second session, same user | different `__Host-JSESSIONID`, same `preferred_username` → same entry | No — each session would hold its own token copy |
+| Second tab / second session, same user | different `__Host-JSESSIONID`, same `sub` → same entry | No — each session would hold its own token copy |
 
 The flip side of one shared entry per user: concurrent refreshes from two code paths can race on the same refresh token — one more reason the realm keeps *Revoke Refresh Token: OFF* (§2A).
 
