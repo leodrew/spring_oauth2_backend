@@ -86,8 +86,8 @@
         "mvn -B test passes with no regressions"
       ],
       "priority": 4,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "CanaryLeaveController added in the canary package, mapped with @GetMapping(\"${app.canary.leave-path:...}\"). Introduced ONE property, app.canary.leave-path (= ${app.context-prefix}/canary/leave), read by all three call sites that must agree: the @GetMapping, the SecurityConfig permitAll list, and the CanaryEvictionFilter pass-through — every disagreement between them fails silently. Returns 302 to entry-path with Cache-Control: no-store and CanaryCookies.clear(); logs the shared `canary EVICT_TO_STABLE` prefix with cause=self-service, so the third exit is greppable alongside the other two. RED first: all 6 tests failed (404 on the endpoint, 302-to-Keycloak unauthenticated). Suite 107 -> 114 (+6 controller, +1 eviction pass-through)."
     },
     {
       "id": "US-005",

@@ -235,6 +235,27 @@ class CanaryEvictionFilterTest {
     }
 
     @Test
+    void theLeaveEndpointIsPassedThroughEvenForANonPilotUser() throws Exception {
+        // The escape hatch clears the cookie itself. If this filter answered
+        // first, which redirect a user got would depend on whether they were
+        // still on the roster — and only the controller's path logs
+        // cause=self-service, so the user-initiated exit would sometimes
+        // disappear from the logs.
+        authenticateAs("someone-else");
+        CanaryEvictionFilter filter = filterWithRoster(props("canary", true), "leo");
+
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/gui_epmmFormQuery/canary/leave");
+        req.addHeader("Sec-Fetch-Dest", "document");
+        req.setCookies(new Cookie("canary", "always"));
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(req, res, chain);
+
+        assertPassedThrough(chain, res);
+    }
+
+    @Test
     void postIsNeverRedirected() throws Exception {
         // A 302 on a POST silently drops the request body.
         authenticateAs("someone-else");

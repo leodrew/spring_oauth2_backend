@@ -37,6 +37,10 @@ class CanaryPropertiesBindingTest {
     void pathsAreDerivedFromTheContextPrefix() {
         assertThat(props.getEntryPath()).isEqualTo("/gui_epmmFormQuery/web/");
         assertThat(props.getCookiePath()).isEqualTo("/gui_epmmFormQuery");
+        // Also the permitAll entry in SecurityConfig and the pass-through in
+        // CanaryEvictionFilter — all three read this one value, so a typo here
+        // does not just 404, it un-permits the escape hatch.
+        assertThat(props.getLeavePath()).isEqualTo("/gui_epmmFormQuery/canary/leave");
     }
 
     @Test

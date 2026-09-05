@@ -4,7 +4,7 @@ Started: Sat Sep 5 19:27:30 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 107.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 114.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -14,6 +14,10 @@ Started: Sat Sep 5 19:27:30 2026
 - **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
 - **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
 - **Commit with a Bash heredoc, not a PowerShell here-string.** `git commit -m @'...'@` run through the Bash tool silently commits a literal `@` as the subject line. Use `git commit -F - <<'EOF'`.
+- **`-Dtest=` takes COMMAS**, not `+`: `-Dtest=A,B,C`. The `+` form fails the build with "No tests matching pattern".
+- **`MockHttpServletResponse.getHeader("Set-Cookie")` returns only the FIRST Set-Cookie**, which in this app is `XSRF-TOKEN`. Any cookie assertion must use `getHeaders(SET_COOKIE)` and filter by name prefix, or it silently asserts against the CSRF cookie.
+- **Spring Security's default `Cache-Control` only applies when nothing else set it.** `CacheControlHeadersWriter` runs on response commit and skips when the header exists, so a controller/filter setting `no-store` wins outright and an exact-equality assertion is safe.
+- **`@GetMapping("${some.property}")` resolves placeholders** (`RequestMappingHandlerMapping` runs the embedded value resolver over patterns). Use it when a path must be identical in a mapping, a `SecurityConfig` matcher and a filter — one property beats three copies of a literal that can drift.
 
 ---
 
@@ -130,4 +134,66 @@ Made canary evictions visible in the logs.
   iteration: it must be added to `CanaryEvictionFilter`'s pass-through set, otherwise the filter's own
   302 fires first and the endpoint's redirect never runs. `evictionFor` is now the single place where
   that check belongs.
+---
+
+## 2026-09-05 19:47 - US-004
+Added the self-service canary escape hatch: `GET /gui_epmmFormQuery/canary/leave`.
+
+**What was implemented**
+- `CanaryLeaveController` (canary package, `@RestController`) returns 302 to `app.canary.entry-path`
+  with `Cache-Control: no-store` and the cookie expired via `CanaryCookies.clear()`. Idempotent —
+  it never checks whether the cookie is present, because being hit twice, or from stable, or from a
+  bookmark all have to be uneventful redirects rather than errors.
+- **One property, three call sites.** Added `app.canary.leave-path` (`${app.context-prefix}/canary/leave`)
+  to `CanaryProperties` + `application.yml`, and made all three consumers read it: the controller's
+  `@GetMapping("${app.canary.leave-path:...}")`, the permitAll list in `SecurityConfig`, and a new
+  pass-through in `CanaryEvictionFilter.evictionFor`. Every way those three could disagree fails
+  silently, which is exactly why they now cannot.
+- It logs the shared `canary EVICT_TO_STABLE: redirecting to {path} (user=…, cause=self-service)`
+  line. US-003 made the other two exits greppable; adding a third silent one would have re-opened
+  the same hole. `cause=self-service` is the most interesting of the three to an on-call engineer —
+  it means the user acted, so something was worth fleeing.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryLeaveController.java` (new)
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryProperties.java` — `leavePath`
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryEvictionFilter.java` — pass-through
+- `backend/src/main/java/com/example/epmmformquery/config/SecurityConfig.java` — permitAll entry
+- `backend/src/main/resources/application.yml` — `app.canary.leave-path`
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryLeaveControllerTest.java` (new, 6 tests)
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryEvictionFilterTest.java` (+1 test)
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryPropertiesBindingTest.java` (+1 assertion)
+- `spring_oauth2_backend/CLAUDE.md` — "three exits" rewrite + new escape-hatch constraint bullet
+- `ralph/prd.json` — US-004 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED: `Tests run: 6, Failures: 6`. 404 on the endpoint, and the unauthenticated case redirected to
+  `/gui_epmmFormQuery/oauth2/authorization/keycloak` — the precise failure the permitAll entry fixes.
+- GREEN: `mvn -B -o test -Dtest=CanaryLeaveControllerTest,CanaryEvictionFilterTest,CanaryPropertiesBindingTest`
+  — Tests run: 25, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 114, Failures: 0, Errors: 0 (was 107; +7 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`MockHttpServletResponse.getHeader("Set-Cookie")` returns only the FIRST Set-Cookie**, and on
+  this app that is `XSRF-TOKEN` — the RED run asserted against the CSRF cookie without noticing.
+  Use `getHeaders(SET_COOKIE)` and filter by name prefix. Any future cookie assertion here needs the
+  same treatment.
+- **Spring Security's default `Cache-Control: no-cache, no-store, max-age=0, must-revalidate` only
+  applies when nothing else set the header.** `CacheControlHeadersWriter` runs on response commit and
+  skips if the header exists, so a controller setting `no-store` wins and `isEqualTo("no-store")` is
+  a safe assertion. The RED run showed Security's value precisely because no controller existed yet.
+- **`@GetMapping("${property}")` resolves placeholders** — `RequestMappingHandlerMapping` runs the
+  embedded value resolver over patterns. That is what let one property drive the mapping, the
+  permitAll matcher and the filter pass-through instead of three copies of the same literal.
+- **`-Dtest=` takes commas, not `+`.** `-Dtest=A+B+C` fails with "No tests matching pattern".
+- `CanaryUsernames.of(null)` is null-safe, which matters for permitAll endpoints: on such a path the
+  injected `Authentication` is an `AnonymousAuthenticationToken` (so the log reads
+  `user=anonymousUser`), and it is genuinely null in filters that run before
+  `AnonymousAuthenticationFilter`.
+- `CanaryPropertiesBindingTest` binds the REAL `application.yml`, so it is the right place to pin any
+  new `${app.context-prefix}`-derived path — a typo in one of those placeholders never fails startup.
+- Next story is US-005 (replace `WebAppConfig`'s hardcoded `EXT` set with a "last segment contains a
+  dot" rule). Note from this iteration: `hasExt()` is called in two places in the resolver (the
+  path-stripping branch and the no-slash branch), so both change together.
 ---

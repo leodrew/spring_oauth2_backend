@@ -97,6 +97,16 @@ public class SecurityConfig {
     @Value("${app.security.required-role:}")
     private String requiredRole;
 
+    /**
+     * The canary escape hatch, permitAll'd below. Read from the same property
+     * as CanaryLeaveController's @GetMapping and CanaryEvictionFilter's
+     * pass-through — if this list and that mapping ever disagree, the endpoint
+     * answers a logged-out user with a redirect to Keycloak instead, which is
+     * exactly the situation it exists to rescue them from.
+     */
+    @Value("${app.canary.leave-path:/gui_epmmFormQuery/canary/leave}")
+    private String canaryLeavePath;
+
     public SecurityConfig(OAuth2AuthorizedClientRepository authorizedClientRepository,
                           OAuth2AuthorizedClientManager authorizedClientManager,
                           OAuth2AuthorizedClientService authorizedClientService,
@@ -164,7 +174,13 @@ public class SecurityConfig {
                         "/error",
                         "/favicon.ico",
                         contextPrefix + "/page/**",
-                        contextPrefix + "/rs/gui/ping"
+                        contextPrefix + "/rs/gui/ping",
+                        // Unauthenticated by design: the canary failure this
+                        // rescues a user from often comes with a dead session,
+                        // and a redirect to Keycloak is not an escape hatch.
+                        // Nothing to protect — it reads no state and only
+                        // expires a routing flag.
+                        canaryLeavePath
                 ).permitAll();
                 if (requiredRole == null || requiredRole.isBlank()) {
                     a.anyRequest().authenticated();

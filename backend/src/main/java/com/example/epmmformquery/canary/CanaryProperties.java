@@ -82,6 +82,23 @@ public class CanaryProperties {
      */
     private String entryPath = "/gui_epmmFormQuery/web/";
 
+    /**
+     * The self-service escape hatch: GET this and you are put back on stable.
+     *
+     * ONE property, read in THREE places that must agree — the controller's
+     * @GetMapping, the permitAll entry in SecurityConfig, and the pass-through
+     * in CanaryEvictionFilter. Every disagreement between them fails silently:
+     * a mapping the permitAll list does not cover answers a logged-out user
+     * with a redirect to Keycloak, and a path the eviction filter does not skip
+     * gets the filter's own 302 instead of the controller's, so the cookie is
+     * cleared by whichever of the two happens to run — behaviour by accident.
+     *
+     * Deliberately NOT under /page/: ExternalPageController maps
+     * /{pageName:[a-z0-9-]{1,40}} and would swallow the name, and that
+     * controller is Fortify-hardened — request data must never reach it.
+     */
+    private String leavePath = "/gui_epmmFormQuery/canary/leave";
+
     /** True when this pod is running the canary track. */
     public boolean isCanaryTrack() {
         return "canary".equalsIgnoreCase(track);
@@ -110,4 +127,7 @@ public class CanaryProperties {
 
     public String getEntryPath() { return entryPath; }
     public void setEntryPath(String entryPath) { this.entryPath = entryPath; }
+
+    public String getLeavePath() { return leavePath; }
+    public void setLeavePath(String leavePath) { this.leavePath = leavePath; }
 }

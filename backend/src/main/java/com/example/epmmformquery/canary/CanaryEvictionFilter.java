@@ -107,6 +107,16 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
             return null;
         }
 
+        // The self-service escape hatch clears the cookie itself. Left to this
+        // filter, a pilot user still on the roster would be passed through and
+        // reach the controller while a removed user would be evicted here
+        // instead — the same end state, arrived at by coincidence, and only
+        // one of the two paths logs cause=self-service. Explicit pass-through
+        // makes the endpoint's own redirect the one that always takes effect.
+        if (props.getLeavePath().equals(request.getRequestURI())) {
+            return null;
+        }
+
         // *** LOAD-BEARING GUARD — DO NOT REMOVE ***
         //
         // Sessions in this app are in-memory per pod (see CLAUDE.md, "Critical

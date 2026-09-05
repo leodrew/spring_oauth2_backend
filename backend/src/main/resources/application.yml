@@ -81,6 +81,11 @@ app:
     # Cross-track redirects land here rather than on the saved request, which
     # was resolved against the other track's frontend build.
     entry-path: ${app.context-prefix}/web/
+    # The escape hatch. Full path written out because this app deliberately
+    # sets no server.servlet.context-path. Read by CanaryLeaveController's
+    # @GetMapping, SecurityConfig's permitAll list and CanaryEvictionFilter —
+    # one value so those three cannot drift apart.
+    leave-path: ${app.context-prefix}/canary/leave
 
 # Server settings — context-path NOT set on purpose (v4 design)
 server:
