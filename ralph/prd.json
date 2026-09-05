@@ -22,8 +22,8 @@
         "mvn -B test passes with no regressions in the 92 existing tests"
       ],
       "priority": 1,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Class + 5 unit tests added; deliberately NOT wired into WebAppConfig (US-002 does that), so this story is a zero-behavior-change commit. Suite went 92 -> 97."
     },
     {
       "id": "US-002",

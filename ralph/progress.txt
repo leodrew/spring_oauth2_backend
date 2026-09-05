@@ -1,3 +1,43 @@
 # Ralph Progress Log
 Started: Sat Sep 5 19:27:30 2026
 ---
+
+## Codebase Patterns
+- **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 97.
+- **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
+- **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
+- **`ByteArrayResource.getURL()` throws** — anything keyed on a Resource's URL must fall back to `getDescription()`, and in tests every `ByteArrayResource` needs an explicit description because the default description is IDENTICAL across instances and will collide in any description-keyed map.
+- **Overriding `getInputStream()` needs `throws IOException`** when it delegates to `super` — `Resource.getInputStream()` declares it. This bites when writing counting/spying Resource wrappers.
+- **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
+- **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
+
+---
+
+## 2026-09-05 19:31 - US-001
+Added `ContentHashEtagGenerator` (class + unit tests only, deliberately NOT wired).
+
+**What was implemented**
+- `ContentHashEtagGenerator implements Function<Resource, String>` returning the first 16 hex chars of the resource's SHA-256, unquoted (Spring's `ResourceHttpRequestHandler` adds the quotes the ETag grammar needs).
+- Memoized in a `ConcurrentHashMap` keyed on `getURL()`, falling back to `getDescription()` when that throws. `computeIfAbsent` gives at-most-once computation per key, which is what makes the "stream opened once" guarantee real rather than incidental.
+- Degrades to `null` (no validator) instead of throwing on an unreadable resource, logging a warning. This runs on 100% of static traffic, so a read failure must cost the response its ETag, not turn the asset into a 5xx.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/ContentHashEtagGenerator.java` (new)
+- `backend/src/test/java/com/example/epmmformquery/config/ContentHashEtagGeneratorTest.java` (new, 5 tests)
+- `ralph/prd.json` — US-001 `passes: true`
+- Preceded by a separate `chore:` baseline commit carrying the pre-existing uncommitted canary work onto this branch, so story commits stay focused.
+
+**Verification**
+- `mvn -B -o test-compile` — BUILD SUCCESS
+- `mvn -B -o test` — Tests run: 97, Failures: 0, Errors: 0 (was 92; +5 new, 0 regressions)
+- `git status` confirmed only the two new files are touched, i.e. genuinely zero behavior change as the story required.
+
+**Learnings for future iterations**
+- The branch `ralph/canary-static-assets` did not exist and the working tree had a large uncommitted canary feature on `master`. I branched from `master` and committed that baseline separately BEFORE starting the story — do not sweep unrelated pre-existing work into a `feat: US-xxx` commit.
+- The repo's default branch is `master`, not `main` (the PRD description says so explicitly; the generic Ralph instructions say "main" and are wrong here).
+- `src/test/java/com/example/epmmformquery/config/` did not exist and had to be created — main has a `config` package but test did not.
+- Two gotchas hit while writing the test doubles are now in Codebase Patterns above (ByteArrayResource URL/description, `throws IOException` on overrides).
+- **Next story (US-002) depends on this one**: it wires `.setEtagGenerator(new ContentHashEtagGenerator())` + `.setUseLastModified(false)` into `WebAppConfig.addResourceHandlers`. That story's regression test (far-future `If-Modified-Since` must return 200, not 304) MUST be written and seen to FAIL first — that failure IS the bug being fixed, and confirming it is the only proof the fix does anything.
+- Deferred deliberately: no CLAUDE.md update this iteration. The load-bearing invariant ("Cache-Control AND the ETag validator both come from WebAppConfig and nowhere else; do not re-enable Last-Modified") only becomes true when US-002 wires it, so it belongs in that commit, next to the code it constrains.
+---
