@@ -257,3 +257,75 @@ Replaced the SPA fallback's extension allow-list with a dot rule.
   "present" case is the default and the "missing" case has to be produced by pointing
   `app.frontend.resource-location`/`classpath-base` somewhere empty in a test-only property override.
 ---
+
+## 2026-09-05 20:02 - US-006
+Added a startup check that says loudly when the SPA bundle is not in the image.
+
+**What was implemented**
+- `FrontendBundleCheck` (config package, `@Component`) resolves `index.html` on
+  `ApplicationReadyEvent`. Missing -> ONE line at ERROR naming BOTH
+  `app.frontend.resource-location` and `app.frontend.classpath-base`; present -> one INFO
+  confirming where it resolved.
+- Both property values are in the message because the fix is always making those two agree with
+  wherever the image actually put the files. An error that named only one of them would send
+  whoever reads it looking in the wrong half.
+- **The lookup mirrors `WebAppConfig`'s resolver exactly** — `resource-location` first, then the
+  `classpath-base` fallback. A check that disagreed with the handler it describes is worse than no
+  check: it either cries wolf on a working app or stays quiet on a broken one. `theClasspathBase
+  FallbackCountsAsPresent` is the test that pins that.
+- **Logs and continues, deliberately**, and the javadoc says why rather than leaving it looking
+  like a missing `throw`: failing startup turns a broken frontend into a CrashLoopBackOff that also
+  kills the working API, and on the canary track it strands cookie holders on a 503 — the same
+  reason a canary is wound down with the master switch and never with `replicas: 0`.
+- A malformed location produces the same ERROR as an absent file, not an exception: the probe is
+  wrapped and returns null. This runs on a startup path that has to stay boring.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/FrontendBundleCheck.java` (new)
+- `backend/src/test/java/com/example/epmmformquery/config/FrontendBundlePresenceTest.java` (new, 5 tests)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet ("must log rather than fail")
+- `ralph/prd.json` — US-006 `passes: true`, **plus a JSON syntax fix** (see learnings)
+
+**Verification (RED then GREEN)**
+- RED: `mvn -B -o test -Dtest=FrontendBundlePresenceTest` — compilation failure,
+  `cannot find symbol: class FrontendBundleCheck` at 4 sites. For a brand-new class that IS the
+  first failure; there was no prior behaviour that could fail at runtime. Called out honestly here
+  rather than dressed up as a behavioural red.
+- GREEN: Tests run: 5, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 127, Failures: 0, Errors: 0 (was 122; +5 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`ralph/prd.json` at HEAD was NOT valid JSON.** US-005's `notes` (written last iteration)
+  contained unescaped quotes — `because "js" was listed` — which terminates the JSON string early.
+  Fixed to `\"js\"` in this commit. **Validate the file after every edit**, there is no
+  node/python here but perl has JSON::PP:
+  `perl -MJSON::PP -0777 -e 'JSON::PP->new->decode(<>)' prd.json`. A story note is free-form prose
+  and is exactly where a stray quote gets typed.
+- **A startup hook needs a test that it is actually invoked.** A check nobody calls passes every
+  unit test of its logic and still never runs in production. `theCheckRunsOnApplicationStartup`
+  publishes a real event into the test context:
+  `ctx.publishEvent(new ApplicationReadyEvent(new SpringApplication(), new String[0], ctx, Duration.ZERO))`
+  and asserts the INFO line appears. That covers bean registration AND the `@EventListener`
+  annotation in one go. (Autowire `ApplicationContext` and cast — `ConfigurableApplicationContext`
+  as an injection point is resolvable but not obviously so; the cast is guaranteed and shorter.)
+- **`@SpringBootTest` context caching is keyed on the whole annotation set.** This class carries
+  `@AutoConfigureMockMvc` although it never touches MockMvc, purely so it shares the cached context
+  with `SpaFallbackTest` / `StaticAssetCachingTest` instead of paying for a second refresh. There is
+  a comment on the annotation saying so — without it, it looks like a copy-paste leftover to delete.
+- **A leading `@` on a javadoc continuation line is parsed as a block tag.** Writing
+  "ApplicationReadyEvent rather than\n * @PostConstruct" makes `@PostConstruct` an unknown tag.
+  Reword to "a post-construct hook".
+- **perl in-place edits on a UTF-8 file must use `<:raw` for BOTH the file and any replacement text
+  read from another file.** Reading the replacement with `<:encoding(UTF-8)` while the target is
+  slurped raw mixes decoded chars with bytes; perl then utf8-encodes the whole string on output and
+  **double-encodes every pre-existing em dash in the file**. It shows as "Wide character in print"
+  and a diff of 34 insertions / 32 deletions for a one-line change. `git checkout --` the file and
+  redo with `<:raw` on both sides. Always check `git diff --numstat` after a scripted edit — the
+  line count is what exposes it.
+- Next story is US-007, the last one: extract the Dockerfile from section 14 of
+  `pmc-epmmformquerygui-COMPLETE.md`, set `STATIC_DIR` to `gui_epmmFormQuery/web` (the doc carries
+  `dist`, which would 404 the whole SPA), fix the verification step to grep the path the app really
+  reads, and update the Commands section of the workspace `CLAUDE.md`. No application code changes
+  expected — the ERROR line added by THIS story is exactly what a wrong `STATIC_DIR` would trip.
+---

@@ -107,7 +107,7 @@
       ],
       "priority": 5,
       "passes": true,
-      "notes": "Replaced WebAppConfig's hardcoded EXT set with looksLikeFile(path): last path segment contains a dot = file request (404 when missing), otherwise a client-side route (index.html). Both former hasExt() call sites collapse into one branch, so the path-stripping fallback and the no-slash 404 share one predicate. RED first: 3 of 8 failed with 200 instead of 404 - missing.dart.js.map, missing.bin, missing.webmanifest, i.e. exactly the outputs no one had added to the allow-list; missing.js passed already because "js" was listed, which is the point. Suite 114 -> 122."
+      "notes": "Replaced WebAppConfig's hardcoded EXT set with looksLikeFile(path): last path segment contains a dot = file request (404 when missing), otherwise a client-side route (index.html). Both former hasExt() call sites collapse into one branch, so the path-stripping fallback and the no-slash 404 share one predicate. RED first: 3 of 8 failed with 200 instead of 404 - missing.dart.js.map, missing.bin, missing.webmanifest, i.e. exactly the outputs no one had added to the allow-list; missing.js passed already because \"js\" was listed, which is the point. Suite 114 -> 122."
     },
     {
       "id": "US-006",
@@ -122,8 +122,8 @@
         "mvn -B test passes with no regressions"
       ],
       "priority": 6,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "FrontendBundleCheck (config package) resolves index.html on ApplicationReadyEvent, mirroring WebAppConfig's resolver exactly — resource-location first, then the classpath-base fallback — because a check that disagrees with the handler it describes either cries wolf on a working app or stays quiet on a broken one. Missing = one ERROR naming BOTH property values (the fix is always making them agree with where the image put the files); present = one INFO. Logs and continues on purpose: failing startup would take the working API down with the frontend and strand canary cookie holders on a 503. RED was a compile failure naming the missing class (new class, no earlier behaviour to fail); the wiring test then proved the bean reacts to a real ApplicationReadyEvent, which is what stops it being a check nobody invokes. Suite 122 -> 127."
     },
     {
       "id": "US-007",
