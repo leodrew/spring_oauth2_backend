@@ -4,7 +4,7 @@ Started: Sat Sep 5 19:27:30 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 122.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 129.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -15,6 +15,7 @@ Started: Sat Sep 5 19:27:30 2026
 - **Existing `src/main` files are CRLF, files added on this branch are LF** (`core.autocrlf=true`, so the repo sees LF either way). Any script doing multi-line text replacement must normalize `
 ` → `
 ` before matching and restore it after, or every match misses. **`python` is NOT on PATH** here (Microsoft Store alias stub, exit 49) — use `perl` (5.38, via git-bash) with `<:raw`/`>:raw`, or `:encoding(UTF-8)` when the replacement text is non-ASCII.
+- **The Bash tool eats one level of backslash, even inside a quoted heredoc.** `<<'EOF'` with `a: \\s` lands in the file as `a: \s`, so a Java regex typed `"\\\\s+"` arrives as `"\\s+"` and fails to compile with `illegal escape character`. Probe it first with `printf %s 'a\\sb'`, then double every backslash — or better, pick a form that needs none: `Pattern.compile("^ARG +([A-Z_][A-Z0-9_]*)=([^ ]+) *$")`. Single backslashes (shell line continuations in a Dockerfile) pass through unharmed.
 - **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
 - **Commit with a Bash heredoc, not a PowerShell here-string.** `git commit -m @'...'@` run through the Bash tool silently commits a literal `@` as the subject line. Use `git commit -F - <<'EOF'`.
 - **`-Dtest=` takes COMMAS**, not `+`: `-Dtest=A,B,C`. The `+` form fails the build with "No tests matching pattern".
@@ -328,4 +329,83 @@ Added a startup check that says loudly when the SPA bundle is not in the image.
   `dist`, which would 404 the whole SPA), fix the verification step to grep the path the app really
   reads, and update the Commands section of the workspace `CLAUDE.md`. No application code changes
   expected — the ERROR line added by THIS story is exactly what a wrong `STATIC_DIR` would trip.
+---
+
+## 2026-09-05 20:05 - US-007
+Extracted the Dockerfile and pointed the SPA injection at the path the application reads.
+
+**What was implemented**
+- `Dockerfile` at the repo root, extracted from §14 of `pmc-epmmformquerygui-COMPLETE.md`, with the
+  three-stage shape unchanged (node build → jar surgery on a JDK → JRE runtime).
+- **`STATIC_DIR` `dist` → `web`.** The destination is `${PROJECT_NAME}/${STATIC_DIR}`, so the doc's
+  value put the bundle at `gui_epmmFormQuery/dist` while the application only ever reads
+  `app.frontend.classpath-base` = `gui_epmmFormQuery/web`. That is not a near miss — it 404s every
+  page of the SPA while the jar builds, the container starts and `/actuator/health` stays UP.
+- **The verification step now names the read path, not the variables it just injected with.** New
+  `ARG APP_CLASSPATH_BASE=gui_epmmFormQuery/web`, copied verbatim from application.yml, and the
+  post-repackage `jar -tf | grep` uses it. Grepping `${PROJECT_NAME}/${STATIC_DIR}` asked only
+  "did `cp` work?", which is true in exactly the case worth catching.
+- **Presence alone still could not fail, so the build compares content.** `src/main/resources/
+  gui_epmmFormQuery/web/index.html` is a COMMITTED placeholder, so the app's read path always holds
+  an `index.html` — including when the bundle landed somewhere else entirely. The RUN now does
+  `cmp -s /tmp/spa/index.html "${BASE}/${APP_CLASSPATH_BASE}/index.html"` with a failure message
+  naming both halves of the mismatch. This was not in the acceptance criteria; without it the
+  "fixed" verification would have been decorative.
+- Comments tie `STATIC_DIR` to `app.frontend.classpath-base` at the ARG, in the header block and in
+  the RUN, per the story.
+- Header records the prerequisite the doc left implicit: stage 1 builds from `frontend/`, which does
+  not exist in this repo, so the first `COPY` fails until the SPA source is placed in the context.
+- `ENV SPRING_CONFIG_LOCATION` carried over unchanged with a comment noting it REPLACES rather than
+  merges the classpath application.yml (`SPRING_CONFIG_ADDITIONAL_LOCATION` is the merging form).
+  Deliberately not changed: that is deployment behaviour, not this story's scope.
+
+**Files changed**
+- `Dockerfile` (new, repo root)
+- `backend/src/test/java/com/example/epmmformquery/config/DockerfileInjectionPathTest.java` (new, 2 tests)
+- `CLAUDE.md` — Commands section (no longer says "not extracted yet"; records the `frontend/`
+  prerequisite and the STATIC_DIR ↔ classpath-base rule) and the `FrontendBundleCheck` constraint
+  bullet (now points at where the destination is actually set, and at its test)
+- `ralph/prd.json` — US-007 `passes: true`
+
+**Verification (RED then GREEN)**
+- The story asked for a comment tying the two values together. A comment cannot fail, and this is
+  the exact class of silent two-file disagreement the rest of this branch has been hardening, so it
+  got a test as well: `DockerfileInjectionPathTest` parses the Dockerfile's ARGs and compares
+  `PROJECT_NAME/STATIC_DIR` against the resolved `app.frontend.classpath-base` from the Spring
+  Environment (not from re-parsing the yaml — the comparison has to be against the value the app
+  actually sees).
+- RED, with the Dockerfile temporarily reverted to the doc's values: `Tests run: 2, Failures: 2` —
+  `expected: "gui_epmmFormQuery/web" but was: "gui_epmmFormQuery/dist"`, and the grep assertion
+  failing on the self-referential form. That is the §14 bug, observed.
+- GREEN: `mvn -B -o test -Dtest=DockerfileInjectionPathTest` — Tests run: 2, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 129, Failures: 0, Errors: 0 (was 127; +2 new, 0 regressions).
+- **The image build itself was NOT executed: docker is not installed in this environment.** The
+  jar-surgery `RUN` block was extracted and syntax-checked with `sh -n` (OK), and stage 1 could not
+  run here regardless because `frontend/` is absent. First real `docker build` is unverified.
+
+**Learnings for future iterations**
+- **A verification step written in terms of the thing it is verifying is not a verification step.**
+  Both defects in the §14 Dockerfile were that shape: the grep used the same two variables the `cp`
+  had used, so it could only fail if `cp` itself failed. The fix is to express the check in the
+  OTHER system's vocabulary — here, the application's property value carried in as its own ARG.
+- **Check what is already at the destination before trusting a presence check.** The committed
+  placeholder `index.html` makes `test -f`/`grep` on the read path permanently true. Presence checks
+  are worth almost nothing wherever a fixture, default or placeholder already occupies the path.
+- **The Bash tool eats one level of backslash even in a quoted heredoc** — cost a compile failure
+  (`illegal escape character`) on a Java `Pattern.compile("\s+")`. Now in Codebase Patterns with
+  the probe command and the doubling rule.
+- **A test can reach outside the Maven module.** Surefire's working directory is `backend/`, so the
+  repo-root Dockerfile is `Path.of("..", "Dockerfile")`; the helper checks `./` too and treats
+  absence as a failure, not a skip, since an unextracted Dockerfile is precisely the state this
+  story removed.
+- Reusing `@SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")` verbatim (even though this
+  class never touches MockMvc) shares the cached context with `SpaFallbackTest` and
+  `StaticAssetCachingTest` — same trick as `FrontendBundlePresenceTest`, and it needs the comment
+  saying so or the annotation looks like a leftover.
+- **This is the last story in the PRD; all seven now pass.** What is still unverified for anyone
+  picking this up: the Dockerfile has never been built. Before shipping, put the SPA source at
+  `./frontend`, run `mvn -B clean package -DskipTests` in `backend/`, then `docker build .` and
+  confirm the `cmp` guard passes and `FrontendBundleCheck` logs the INFO line — not the ERROR — on
+  first container start.
 ---

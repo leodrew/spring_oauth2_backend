@@ -139,8 +139,8 @@
         "mvn -B test passes with no regressions (no application code changes expected in this story)"
       ],
       "priority": 7,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Dockerfile extracted from section 14 to the repo root. STATIC_DIR dist -> web, so PROJECT_NAME/STATIC_DIR now equals app.frontend.classpath-base (gui_epmmFormQuery/web); the doc value would have 404d the entire SPA. Verification rewritten: it greps a new ARG APP_CLASSPATH_BASE (the read path copied from application.yml) instead of the PROJECT_NAME/STATIC_DIR it just injected into, and because a placeholder index.html is COMMITTED at the read path, presence alone can never fail - so the build also cmp -s the app-read index.html against the frontend build output. Added DockerfileInjectionPathTest rather than trusting a comment: RED with the doc values gave expected gui_epmmFormQuery/web but was gui_epmmFormQuery/dist. Suite 127 -> 129. Docker is not installed here, so the image build itself was NOT executed; the RUN block was syntax-checked with sh -n."
     }
   ]
 }
