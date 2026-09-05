@@ -2,7 +2,6 @@ package com.example.epmmformquery.config;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
@@ -15,7 +14,8 @@ import org.springframework.web.servlet.resource.PathResourceResolver;
 
 /**
  * Serves the Vite-built React SPA bundle from the classpath, with SPA fallback
- * to index.html for client-side routes (paths without file extensions).
+ * to index.html for client-side routes (paths whose last segment has no dot —
+ * see looksLikeFile below for why that is a dot rule and not an allow-list).
  *
  * CACHE HEADERS AND THE CACHE VALIDATOR ARE SET HERE AND NOWHERE ELSE.
  * noCache() means "store it, but revalidate every time", which is what makes
@@ -37,12 +37,6 @@ import org.springframework.web.servlet.resource.PathResourceResolver;
  */
 @Configuration
 public class WebAppConfig implements WebMvcConfigurer {
-
-    private static final Set<String> EXT = Set.of(
-            "js", "css", "png", "jpg", "jpeg", "gif", "svg", "ico",
-            "json", "wasm", "woff", "woff2", "ttf", "otf",
-            "mp3", "mp4", "webp"
-    );
 
     @Value("${app.frontend.url-prefix:/gui_epmmFormQuery/web}")
     private String urlPrefix;
@@ -90,19 +84,18 @@ public class WebAppConfig implements WebMvcConfigurer {
                         Resource cp = new ClassPathResource(classpathBase + "/" + path);
                         if (cp.exists() && cp.isReadable()) return cp;
 
-                        // 3. Asset path-stripping fallback
-                        if (hasExt(path) && path.contains("/")) {
-                            String[] segs = path.split("/");
-                            for (int i = 1; i < segs.length; i++) {
-                                String stripped = String.join("/",
-                                        java.util.Arrays.copyOfRange(segs, i, segs.length));
-                                Resource alt = new ClassPathResource(classpathBase + "/" + stripped);
-                                if (alt.exists() && alt.isReadable()) return alt;
+                        // 3. Asset path-stripping fallback, then a genuine 404
+                        if (looksLikeFile(path)) {
+                            if (path.contains("/")) {
+                                String[] segs = path.split("/");
+                                for (int i = 1; i < segs.length; i++) {
+                                    String stripped = String.join("/",
+                                            java.util.Arrays.copyOfRange(segs, i, segs.length));
+                                    Resource alt = new ClassPathResource(classpathBase + "/" + stripped);
+                                    if (alt.exists() && alt.isReadable()) return alt;
+                                }
                             }
-                            return null;   // genuine 404 for missing asset
-                        }
-                        if (hasExt(path)) {
-                            return null;   // missing asset, no slashes
+                            return null;   // genuine 404 for a missing file
                         }
 
                         // 4. SPA route → index.html
@@ -111,12 +104,32 @@ public class WebAppConfig implements WebMvcConfigurer {
                 });
     }
 
-    private boolean hasExt(String path) {
+    /**
+     * A request is for a FILE when its last path segment contains a dot;
+     * anything else is a client-side route and gets index.html.
+     *
+     * This deliberately replaced an extension allow-list. An allow-list gets
+     * the answer wrong in the one direction that hides the failure: anything
+     * it had not heard of was declared a route and answered with index.html
+     * at 200, so a missing dart2js source map (main.dart.js.map), a .bin, a
+     * .webmanifest — any output of a frontend toolchain nobody thought to add
+     * to the set — came back as a page of HTML carrying a success status.
+     * Nothing in the browser, a CDN or a health check reports that as broken.
+     * One BFF has to serve React and dart2js identically, and it cannot do
+     * that from a list of the extensions someone happened to know about.
+     *
+     * Only the LAST segment is inspected: /web/v1.2/settings is a route, so a
+     * dotted directory earlier in the path must not 404 the page.
+     *
+     * The cost of the rule is the mirror case — a client-side route whose
+     * last segment contains a dot (/web/users/jane.doe) 404s instead of
+     * loading the SPA. That is the right way round: it fails loudly, the first
+     * time the route is opened, and is fixed in the frontend's route design,
+     * where the allow-list's failure was a silent blank page carrying a 200.
+     */
+    private boolean looksLikeFile(String path) {
         int slash = path.lastIndexOf('/');
         String tail = slash < 0 ? path : path.substring(slash + 1);
-        int dot = tail.lastIndexOf('.');
-        if (dot < 0 || dot == tail.length() - 1) return false;
-        String ext = tail.substring(dot + 1).toLowerCase();
-        return EXT.contains(ext);
+        return tail.indexOf('.') >= 0;
     }
 }

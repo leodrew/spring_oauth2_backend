@@ -4,7 +4,7 @@ Started: Sat Sep 5 19:27:30 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 114.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 122.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -12,6 +12,9 @@ Started: Sat Sep 5 19:27:30 2026
 - **`ByteArrayResource.getURL()` throws** — anything keyed on a Resource's URL must fall back to `getDescription()`, and in tests every `ByteArrayResource` needs an explicit description because the default description is IDENTICAL across instances and will collide in any description-keyed map.
 - **Overriding `getInputStream()` needs `throws IOException`** when it delegates to `super` — `Resource.getInputStream()` declares it. This bites when writing counting/spying Resource wrappers.
 - **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
+- **Existing `src/main` files are CRLF, files added on this branch are LF** (`core.autocrlf=true`, so the repo sees LF either way). Any script doing multi-line text replacement must normalize `
+` → `
+` before matching and restore it after, or every match misses. **`python` is NOT on PATH** here (Microsoft Store alias stub, exit 49) — use `perl` (5.38, via git-bash) with `<:raw`/`>:raw`, or `:encoding(UTF-8)` when the replacement text is non-ASCII.
 - **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
 - **Commit with a Bash heredoc, not a PowerShell here-string.** `git commit -m @'...'@` run through the Bash tool silently commits a literal `@` as the subject line. Use `git commit -F - <<'EOF'`.
 - **`-Dtest=` takes COMMAS**, not `+`: `-Dtest=A,B,C`. The `+` form fails the build with "No tests matching pattern".
@@ -196,4 +199,61 @@ Added the self-service canary escape hatch: `GET /gui_epmmFormQuery/canary/leave
 - Next story is US-005 (replace `WebAppConfig`'s hardcoded `EXT` set with a "last segment contains a
   dot" rule). Note from this iteration: `hasExt()` is called in two places in the resolver (the
   path-stripping branch and the no-slash branch), so both change together.
+---
+
+## 2026-09-05 19:56 - US-005
+Replaced the SPA fallback's extension allow-list with a dot rule.
+
+**What was implemented**
+- `WebAppConfig.hasExt()` (a `Set` of 17 known extensions) became `looksLikeFile(path)`: the LAST
+  path segment contains a dot -> file request, so a miss is a 404; no dot -> client-side route, so
+  it gets index.html. The `EXT` set and the now-unused `java.util.Set` import are gone.
+- The allow-list was wrong in the direction that hides itself. Anything not in the set was declared
+  a route and answered with index.html at **200** — a missing `main.dart.js.map`, `.bin` or
+  `.webmanifest` came back as a page of HTML with a success status, which nothing (browser, CDN,
+  health check) reports as broken. One BFF must serve React and dart2js identically, and it cannot
+  do that from a list of the extensions somebody happened to know about.
+- The two former `hasExt()` call sites collapsed into ONE branch: `if (looksLikeFile(path)) { if
+  (path.contains("/")) { …strip… } return null; }`. Previously the predicate was evaluated twice in
+  sequence and the "genuine 404" return was duplicated; now the path-stripping fallback and the
+  no-slash 404 cannot disagree about what counts as a file.
+- Documented the rule's known cost in the javadoc rather than hiding it: a route whose last segment
+  has a dot (`/web/users/jane.doe`) now 404s. That failure is loud and shows on first use; the
+  allow-list's failure was a blank page carrying a 200.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/WebAppConfig.java`
+- `backend/src/test/java/com/example/epmmformquery/config/SpaFallbackTest.java` (new, 8 tests)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet ("decides on a dot, not on an
+  extension allow-list")
+- `ralph/prd.json` — US-005 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED, before touching `WebAppConfig`: `Tests run: 8, Failures: 3` — `missingDartSourceMapIs404`,
+  `missingBinIs404`, `missingWebmanifestIs404` all `Status expected:<404> but was:<200>`.
+- `missingJsIs404` passed in the RED phase, correctly: "js" was in the allow-list. That split is
+  the evidence — the old rule was right only about the extensions it had been told about.
+- GREEN: `mvn -B -o test -Dtest=SpaFallbackTest,StaticAssetCachingTest` — Tests run: 15, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 122, Failures: 0, Errors: 0 (was 114; +8 new, 0 regressions).
+
+**Learnings for future iterations**
+- **Existing `src/main` files are CRLF; files added by this branch are LF.** `core.autocrlf=true`
+  normalizes on commit so it does not reach the repo, but a patch script that matches multi-line
+  text MUST normalize `\r\n` -> `\n` before matching and restore it after, or every `index()` misses.
+  Writing perl with `<:raw>`/`>:raw` (or `:encoding(UTF-8)` when the replacement text has non-ASCII)
+  is the reliable shape.
+- **`python` is not on PATH in this environment** (it hits the Microsoft Store alias stub and exits
+  49). `perl` 5.38 is available via git-bash and is the tool to reach for when a heredoc-and-sed edit
+  is too fiddly.
+- **Match the file's own punctuation.** These files use em dashes in comments; a new javadoc written
+  with `--` reads as foreign. Cheap to normalize at the end with a UTF-8-aware pass.
+- A test asserting a 404 must also prove the negative case is reachable — `missingNestedFileIs404`
+  covers the path-stripping branch failing to find anything, which is the one route by which a
+  "missing file" could still have fallen through to index.html.
+- Next story is US-006 (log at ERROR on startup when index.html is absent under
+  `app.frontend.resource-location`, without failing startup). Note from this iteration:
+  `src/main/resources/gui_epmmFormQuery/web/index.html` DOES exist as a placeholder, so the
+  "present" case is the default and the "missing" case has to be produced by pointing
+  `app.frontend.resource-location`/`classpath-base` somewhere empty in a test-only property override.
 ---

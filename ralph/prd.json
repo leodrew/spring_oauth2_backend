@@ -106,8 +106,8 @@
         "mvn -B test passes with no regressions"
       ],
       "priority": 5,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Replaced WebAppConfig's hardcoded EXT set with looksLikeFile(path): last path segment contains a dot = file request (404 when missing), otherwise a client-side route (index.html). Both former hasExt() call sites collapse into one branch, so the path-stripping fallback and the no-slash 404 share one predicate. RED first: 3 of 8 failed with 200 instead of 404 - missing.dart.js.map, missing.bin, missing.webmanifest, i.e. exactly the outputs no one had added to the allow-list; missing.js passed already because "js" was listed, which is the point. Suite 114 -> 122."
     },
     {
       "id": "US-006",
