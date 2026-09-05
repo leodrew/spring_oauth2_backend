@@ -11,6 +11,7 @@ Started: Sat Sep 5 19:27:30 2026
 - **Overriding `getInputStream()` needs `throws IOException`** when it delegates to `super` — `Resource.getInputStream()` declares it. This bites when writing counting/spying Resource wrappers.
 - **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
 - **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
+- **Commit with a Bash heredoc, not a PowerShell here-string.** `git commit -m @'...'@` run through the Bash tool silently commits a literal `@` as the subject line. Use `git commit -F - <<'EOF'`.
 
 ---
 
@@ -40,4 +41,35 @@ Added `ContentHashEtagGenerator` (class + unit tests only, deliberately NOT wire
 - Two gotchas hit while writing the test doubles are now in Codebase Patterns above (ByteArrayResource URL/description, `throws IOException` on overrides).
 - **Next story (US-002) depends on this one**: it wires `.setEtagGenerator(new ContentHashEtagGenerator())` + `.setUseLastModified(false)` into `WebAppConfig.addResourceHandlers`. That story's regression test (far-future `If-Modified-Since` must return 200, not 304) MUST be written and seen to FAIL first — that failure IS the bug being fixed, and confirming it is the only proof the fix does anything.
 - Deferred deliberately: no CLAUDE.md update this iteration. The load-bearing invariant ("Cache-Control AND the ETag validator both come from WebAppConfig and nowhere else; do not re-enable Last-Modified") only becomes true when US-002 wires it, so it belongs in that commit, next to the code it constrains.
+---
+
+## 2026-09-05 19:36 - US-002
+Wired the content-hash ETag into the static resource handler and turned Last-Modified off.
+
+**What was implemented**
+- `WebAppConfig.addResourceHandlers` now chains `.setEtagGenerator(new ContentHashEtagGenerator())` and `.setUseLastModified(false)` onto the existing registration. `.setCacheControl(CacheControl.noCache())` is unchanged and stays the single source of cache headers.
+- `application.yml` deliberately untouched: `spring.web.resources.cache.use-last-modified` configures Boot's AUTO-registered handler, not this manually-registered one, so setting it would have looked like a fix and done nothing.
+- The two settings are one fix, not a setting plus a tidy-up: leaving Last-Modified on would still let a browser (or proxy) that prefers `If-Modified-Since` be answered by the build clock.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/WebAppConfig.java` — registration + javadoc
+- `backend/src/test/java/com/example/epmmformquery/config/StaticAssetCachingTest.java` (new, 7 tests)
+- `backend/src/test/resources/gui_epmmFormQuery/web/assets/test-asset.js` (new, test-only fixture)
+- `spring_oauth2_backend/CLAUDE.md` — Critical constraints: rewrote the cache-headers bullet and added the content-validation invariant
+- `ralph/prd.json` — US-002 `passes: true`
+
+**Verification (RED then GREEN, in that order)**
+- RED, before touching `WebAppConfig`: `Tests run: 7, Failures: 4`. The regression test failed with `Status expected:<200> but was:<304>` — that 304 IS the production bug, observed. The two `no-cache` tests and the non-matching-`If-None-Match` test passed already, correctly, since they describe behavior the change does not alter.
+- GREEN: `mvn -B -o test -Dtest=StaticAssetCachingTest` — Tests run: 7, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 104, Failures: 0, Errors: 0 (was 97; +7 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`src/main/resources/gui_epmmFormQuery/web/` contains ONLY `index.html`** — the real bundle is injected into the jar at Docker build time (US-007's story). Any test needing a non-index static asset must add its own fixture under `src/test/resources/gui_epmmFormQuery/web/...`; test-classes and classes are both on the surefire classpath at the same base, so the resolver finds it with no config change.
+- **`/gui_epmmFormQuery/web/**` requires authentication** — every MockMvc request for a static asset needs `.with(oauth2Login())` or it is a 302 to Keycloak, not a 200. `SecuritySmokeTest.protectedPageRedirectsToKeycloakAuthorization` is the existing proof of that.
+- **`MockHttpServletRequest.getDateHeader` accepts a `Number`**, so `.header(HttpHeaders.IF_MODIFIED_SINCE, someEpochMillisLong)` works and avoids fighting RFC-1123 formatting in tests.
+- Confirmed by `javap` against the actual jar before writing any code: `ResourceHandlerRegistration` in spring-webmvc 6.2.19 really does declare `setEtagGenerator(Function<Resource,String>)` and `setUseLastModified(boolean)`. Cheap way to kill an API-existence assumption early.
+- The `nonMatchingIfNoneMatch` / `Cache-Control` tests passing in the RED phase is expected and fine — a regression suite is allowed to contain tests that pin behavior the change must NOT alter. Only the regression test itself had to go red.
+- **CLAUDE.md timing**: the constraint deferred by US-001 was written in THIS commit, because the invariant it states ("validate on content, never on time") only became true here. Keep doing that — a constraint documented before the code enforces it is a lie for as long as the gap lasts.
+- Next story is US-003 (log canary evictions in `CanaryEvictionFilter`), which is untouched by this work.
 ---

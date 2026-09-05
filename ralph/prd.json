@@ -44,8 +44,8 @@
         "mvn -B test passes with no regressions"
       ],
       "priority": 2,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Wired .setEtagGenerator(new ContentHashEtagGenerator()) + .setUseLastModified(false) into the existing WebAppConfig registration; setCacheControl(noCache()) kept, application.yml untouched. Regression test written FIRST and confirmed RED — far-future If-Modified-Since returned 304, the exact bug — then GREEN. Suite 97 -> 104 (7 new). Needed a test-only asset fixture at src/test/resources/gui_epmmFormQuery/web/assets/test-asset.js because src/main/resources ships only index.html."
     },
     {
       "id": "US-003",
