@@ -32,6 +32,10 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(CanaryEvictionFilter.class);
 
+    /** Why a user was sent back to stable, as it appears in the log line. */
+    private static final String CAUSE_MASTER_SWITCH_OFF = "master-switch-off";
+    private static final String CAUSE_ROSTER_REMOVAL = "roster-removal";
+
     private final CanaryTrackDecider decider;
     private final CanaryCookies cookies;
     private final CanaryProperties props;
@@ -54,26 +58,53 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        boolean evict = false;
+        Eviction eviction = null;
         try {
-            evict = shouldEvict(request);
+            eviction = evictionFor(request);
         } catch (Exception e) {
             log.warn("canary eviction check failed, passing request through", e);
         }
 
-        if (!evict) {
+        if (eviction == null) {
+            // Deliberately silent. This filter is on the path of EVERY request
+            // the canary pod serves, so a line here would bury the eviction
+            // lines it exists to make findable.
             chain.doFilter(request, response);
             return;
         }
 
         response.addHeader(HttpHeaders.SET_COOKIE, cookies.clear());
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+
+        // Same shape as the login-time log in CanarySwitch, on purpose: an
+        // on-call engineer greps 'canary EVICT_TO_STABLE' once and sees both
+        // exits. An eviction is indistinguishable from a fault from the user's
+        // side — they simply end up back on stable — so without this line the
+        // deliberate case and the broken case look identical in the logs. The
+        // cause matters too: a wind-down evicts everyone at once, and that
+        // burst must not read as the roster file having been emptied.
+        log.info("canary {}: redirecting to {} (user={}, cause={})",
+                CanaryAction.EVICT_TO_STABLE, props.getEntryPath(),
+                eviction.username(), eviction.cause());
+
         response.sendRedirect(props.getEntryPath());
     }
 
-    private boolean shouldEvict(HttpServletRequest request) {
+    /**
+     * An eviction that is going to happen, carrying what the log line needs.
+     *
+     * A bare boolean would do for the routing decision, but then the username
+     * would have to be resolved a second time at log time — and a log line
+     * that recomputes what it reports can drift from the decision it claims to
+     * describe.
+     */
+    private record Eviction(String username, String cause) {
+    }
+
+    /** @return the eviction to perform, or null to pass the request through. */
+    private Eviction evictionFor(HttpServletRequest request) {
         if (!isNavigation(request) || !cookies.present(request)) {
-            return false;
+            return null;
         }
 
         // *** LOAD-BEARING GUARD — DO NOT REMOVE ***
@@ -96,10 +127,19 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
         // request, when there is an identity to decide about.
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) {
-            return false;
+            return null;
         }
 
-        return decider.decide(CanaryUsernames.of(auth), true) == CanaryAction.EVICT_TO_STABLE;
+        String username = CanaryUsernames.of(auth);
+        if (decider.decide(username, true) != CanaryAction.EVICT_TO_STABLE) {
+            return null;
+        }
+
+        // The decider evicts on the canary track for exactly two reasons (see
+        // its state table), and the master switch is checked first, so a
+        // disabled canary is always the switch and never the roster.
+        return new Eviction(username,
+                props.isEnabled() ? CAUSE_ROSTER_REMOVAL : CAUSE_MASTER_SWITCH_OFF);
     }
 
     /**

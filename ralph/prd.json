@@ -62,8 +62,8 @@
         "mvn -B test passes with no regressions"
       ],
       "priority": 3,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "doFilterInternal now logs `canary EVICT_TO_STABLE: redirecting to {path} (user={}, cause={})` at INFO, matching CanarySwitch's prefix so one grep finds both exits. shouldEvict -> evictionFor returning a private `Eviction(username, cause)` record (null = pass through), so the log reports the same username the decision used instead of recomputing it. Cause is master-switch-off vs roster-removal. Log assertions folded into the shared assertEvicted/assertPassedThrough helpers, so all 5 eviction cases and all 6 pass-through cases guard it, plus 3 named tests. RED first: 5 failures, all `an eviction must log exactly one line`. Suite 104 -> 107."
     },
     {
       "id": "US-004",

@@ -4,9 +4,15 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -34,6 +40,34 @@ class CanaryEvictionFilterTest {
 
     @TempDir
     Path tempDir;
+
+    /**
+     * Log capture. An eviction is a deliberate act that, seen from outside,
+     * looks exactly like a fault — the user just lands back on stable — so the
+     * INFO line is the only thing telling an on-call engineer the two apart.
+     * Asserting it inside the shared helpers means every case in this class
+     * guards the logging, not only the named tests at the bottom.
+     */
+    private ch.qos.logback.classic.Logger filterLogger;
+    private ListAppender<ILoggingEvent> logs;
+
+    @BeforeEach
+    void captureFilterLogs() {
+        filterLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CanaryEvictionFilter.class);
+        // Pinned, not inherited: whether an earlier @SpringBootTest in the same
+        // surefire JVM has reconfigured logback must not decide this assertion.
+        filterLogger.setLevel(Level.INFO);
+        logs = new ListAppender<>();
+        logs.start();
+        filterLogger.addAppender(logs);
+    }
+
+    @AfterEach
+    void releaseFilterLogs() {
+        filterLogger.detachAppender(logs);
+        filterLogger.setLevel(null);
+        logs.stop();
+    }
 
     @AfterEach
     void clearContext() {
@@ -79,6 +113,9 @@ class CanaryEvictionFilterTest {
     private void assertPassedThrough(MockFilterChain chain, MockHttpServletResponse res) {
         assertThat(chain.getRequest()).as("request should reach the rest of the chain").isNotNull();
         assertThat(res.getRedirectedUrl()).isNull();
+        // This filter runs on EVERY request the canary pod serves. Logging a
+        // pass-through would bury the eviction lines it exists to surface.
+        assertThat(logs.list).as("a passed-through request must log nothing").isEmpty();
     }
 
     private void assertEvicted(MockFilterChain chain, MockHttpServletResponse res) {
@@ -88,6 +125,14 @@ class CanaryEvictionFilterTest {
                 .contains("canary=")
                 .contains("Max-Age=0");
         assertThat(res.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(logs.list).as("an eviction must log exactly one line").hasSize(1);
+        assertThat(logs.list.get(0).getLevel()).isEqualTo(Level.INFO);
+    }
+
+    /** The single eviction line, rendered the way it reaches the log. */
+    private String loggedLine() {
+        assertThat(logs.list).hasSize(1);
+        return logs.list.get(0).getFormattedMessage();
     }
 
     // ------------------------------------------------------- the load-bearing case
@@ -256,5 +301,58 @@ class CanaryEvictionFilterTest {
         filter.doFilter(req, res, chain);
 
         assertEvicted(chain, res);
+    }
+
+    // ------------------------------------------------------------------ logging
+
+    @Test
+    void evictionIsLoggedOnceAtInfoNamingTheUserAndTheRoster() throws Exception {
+        authenticateAs("someone-else");
+        CanaryEvictionFilter filter = filterWithRoster(props("canary", true), "leo");
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(navigationWithCookie(), res, chain);
+
+        assertEvicted(chain, res);
+        // The "canary EVICT_TO_STABLE" prefix is shared with CanarySwitch on
+        // purpose: one grep has to find both the login-time and the
+        // navigation-time exit, or reading either alone makes the other look
+        // like something that never happens.
+        assertThat(loggedLine())
+                .startsWith("canary EVICT_TO_STABLE: redirecting to /gui_epmmFormQuery/web/")
+                .contains("user=someone-else")
+                .contains("cause=roster-removal");
+    }
+
+    @Test
+    void masterSwitchEvictionIsLoggedWithTheSwitchAsTheCause() throws Exception {
+        // Same user, same roster, opposite cause. A wind-down evicts every
+        // pilot user at once, and that burst must not read as someone having
+        // emptied the roster file by mistake.
+        authenticateAs("leo");
+        CanaryEvictionFilter filter = filterWithRoster(props("canary", false), "leo");
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(navigationWithCookie(), res, chain);
+
+        assertEvicted(chain, res);
+        assertThat(loggedLine())
+                .contains("user=leo")
+                .contains("cause=master-switch-off");
+    }
+
+    @Test
+    void passedThroughRequestLogsNothing() throws Exception {
+        authenticateAs("leo");
+        CanaryEvictionFilter filter = filterWithRoster(props("canary", true), "leo");
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(navigationWithCookie(), res, chain);
+
+        assertPassedThrough(chain, res);
+        assertThat(logs.list).isEmpty();
     }
 }

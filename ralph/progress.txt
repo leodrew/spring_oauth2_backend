@@ -4,9 +4,11 @@ Started: Sat Sep 5 19:27:30 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 97.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 107.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
+- **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
+- **Put new assertions in the test class's shared assert helpers, not only in the new tests.** Every pre-existing case then guards the new behaviour for free, and the RED phase shows the real blast radius.
 - **`ByteArrayResource.getURL()` throws** — anything keyed on a Resource's URL must fall back to `getDescription()`, and in tests every `ByteArrayResource` needs an explicit description because the default description is IDENTICAL across instances and will collide in any description-keyed map.
 - **Overriding `getInputStream()` needs `throws IOException`** when it delegates to `super` — `Resource.getInputStream()` declares it. This bites when writing counting/spying Resource wrappers.
 - **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
@@ -72,4 +74,60 @@ Wired the content-hash ETag into the static resource handler and turned Last-Mod
 - The `nonMatchingIfNoneMatch` / `Cache-Control` tests passing in the RED phase is expected and fine — a regression suite is allowed to contain tests that pin behavior the change must NOT alter. Only the regression test itself had to go red.
 - **CLAUDE.md timing**: the constraint deferred by US-001 was written in THIS commit, because the invariant it states ("validate on content, never on time") only became true here. Keep doing that — a constraint documented before the code enforces it is a lie for as long as the gap lasts.
 - Next story is US-003 (log canary evictions in `CanaryEvictionFilter`), which is untouched by this work.
+---
+
+## 2026-09-05 19:41 - US-003
+Made canary evictions visible in the logs.
+
+**What was implemented**
+- `CanaryEvictionFilter.doFilterInternal` now logs at INFO when an eviction actually happens:
+  `canary EVICT_TO_STABLE: redirecting to /gui_epmmFormQuery/web/ (user=..., cause=...)`.
+  The `canary {action}: redirecting to {path}` prefix is copied from `CanarySwitch` deliberately —
+  one `grep 'canary EVICT_TO_STABLE'` now finds the login-time AND the navigation-time exit.
+- `cause` is `master-switch-off` or `roster-removal`. Derived from `props.isEnabled()`, which is
+  exact rather than a guess: the decider checks the master switch first, so on the canary track a
+  disabled canary is always the switch and never the roster.
+- `shouldEvict(request)` became `evictionFor(request)` returning a private `Eviction(username, cause)`
+  record, or null to pass through. A boolean would have forced the log line to resolve the username a
+  second time, and a log line that recomputes what it reports can drift from the decision it describes.
+- Pass-through stays silent, with a comment saying why: this filter is on the path of every request
+  the canary pod serves.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryEvictionFilter.java`
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryEvictionFilterTest.java` (+3 tests, +log capture)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet on the shared log prefix
+- `ralph/prd.json` — US-003 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED: `Tests run: 14, Failures: 5` — every eviction case failed with
+  `[an eviction must log exactly one line] Expected size: 1 but was: 0`. The 6 pass-through cases
+  passed already, correctly: they assert the silence the change must preserve.
+- GREEN: `mvn -B -o test -Dtest=CanaryEvictionFilterTest` — Tests run: 14, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 107, Failures: 0, Errors: 0 (was 104; +3 new, 0 regressions).
+
+**Learnings for future iterations**
+- **Log-capture pattern (new to this repo — reuse it):** no test captured logs before. Attach a
+  logback `ListAppender<ILoggingEvent>` to the class logger in `@BeforeEach`, detach in `@AfterEach`.
+  Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`. Do
+  `setLevel(Level.INFO)` explicitly and `setLevel(null)` on teardown: surefire runs one JVM, so a
+  `@SpringBootTest` earlier in the run has already reconfigured logback, and inheriting whatever it
+  left behind would make the assertion depend on test order. Prefer this over `OutputCaptureExtension`
+  — it gives the event's `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is
+  directly assertable instead of being pattern-matched out of console text.
+- **Fold log assertions into the existing shared assert helpers, not just the new tests.** Putting
+  `hasSize(1)` in `assertEvicted` and `isEmpty()` in `assertPassedThrough` made all 11 pre-existing
+  cases guard the logging for free, and is what produced a 5-failure RED instead of a 1-failure one.
+- `TestingAuthenticationToken(username, ...)` has a String principal, so `CanaryUsernames.of` takes
+  its `auth.getName()` fallback path and returns the username as-is. Convenient for canary tests, but
+  it means those tests do NOT exercise the `preferred_username` claim extraction — `CanaryUsernamesTest`
+  is what covers that.
+- When a decision needs to be reported as well as acted on, return a small private record rather than
+  a boolean plus a re-derivation at the reporting site. Cheap, and it makes the log provably consistent
+  with the branch taken.
+- Next story is US-004 (self-service `/canary/leave` endpoint). Note from reading the code this
+  iteration: it must be added to `CanaryEvictionFilter`'s pass-through set, otherwise the filter's own
+  302 fires first and the endpoint's redirect never runs. `evictionFor` is now the single place where
+  that check belongs.
 ---
