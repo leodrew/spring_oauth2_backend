@@ -1,0 +1,62 @@
+package com.example.epmmformquery.canary;
+
+import org.springframework.stereotype.Component;
+
+/**
+ * The routing state machine. Both the login-time switch and the request-time
+ * eviction filter run through this one method, so the two can never disagree.
+ *
+ * <pre>
+ * enabled | track  | on roster | has cookie | action
+ * --------+--------+-----------+------------+--------------------
+ *  off    | canary |     -     |    yes     | EVICT_TO_STABLE
+ *  off    | any    |     -     |     -      | NONE
+ *  on     | stable |    yes    |     no     | SWITCH_TO_CANARY
+ *  on     | stable |    yes    |    yes     | NONE   (loop guard)
+ *  on     | stable |    no     |     -      | NONE
+ *  on     | canary |    yes    |     -      | NONE
+ *  on     | canary |    no     |     -      | EVICT_TO_STABLE
+ * </pre>
+ *
+ * The table converges: whatever a redirect leads to, the request after it
+ * lands on a NONE row, so no pair of states can bounce a user back and forth.
+ */
+@Component
+public class CanaryTrackDecider {
+
+    private final CanaryProperties props;
+    private final CanaryPilotRoster roster;
+
+    public CanaryTrackDecider(CanaryProperties props, CanaryPilotRoster roster) {
+        this.props = props;
+        this.roster = roster;
+    }
+
+    /**
+     * @param username        roster key, resolved via {@link CanaryUsernames#of}.
+     *                        Null (identity unknown) is treated as "not on the
+     *                        roster", so callers must not reach this method with
+     *                        a null username on a request they intend to evict —
+     *                        see CanaryEvictionFilter, which passes such
+     *                        requests through untouched.
+     * @param hasCanaryCookie whether the request already carries the routing cookie
+     */
+    public CanaryAction decide(String username, boolean hasCanaryCookie) {
+        boolean onCanary = props.isCanaryTrack();
+
+        // Master switch off: the canary side drains anyone still holding a
+        // cookie, the stable side does nothing at all. This is what makes
+        // turning the canary off self-healing (flip the env var, users leave
+        // on their next navigation) instead of an outage.
+        if (!props.isEnabled()) {
+            return (onCanary && hasCanaryCookie) ? CanaryAction.EVICT_TO_STABLE : CanaryAction.NONE;
+        }
+
+        boolean pilot = roster.contains(username);
+
+        if (!onCanary) {
+            return (pilot && !hasCanaryCookie) ? CanaryAction.SWITCH_TO_CANARY : CanaryAction.NONE;
+        }
+        return pilot ? CanaryAction.NONE : CanaryAction.EVICT_TO_STABLE;
+    }
+}

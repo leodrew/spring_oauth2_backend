@@ -1,0 +1,113 @@
+package com.example.epmmformquery.canary;
+
+import java.nio.file.Path;
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/**
+ * Configuration for automatic canary track routing.
+ *
+ * The mechanism: the VirtualService routes any request carrying
+ * "canary=always" to the canary subset. Historically pilot users pasted that
+ * cookie in by hand; these components issue it from the server instead, driven
+ * by a roster file mounted from a mutable ConfigMap.
+ *
+ * SAFETY POSTURE: every default here is the one that keeps traffic on stable.
+ * {@link #enabled} defaults to false so a pod that never received the canary
+ * config cannot start handing out routing cookies, and an unreadable roster
+ * resolves to the empty set rather than "everybody".
+ */
+@ConfigurationProperties(prefix = "app.canary")
+public class CanaryProperties {
+
+    /**
+     * Master switch. Defaults to FALSE on purpose: the canary Deployment sits
+     * at replicas 0 most of the time, and a stable pod that issued cookies
+     * while no canary endpoint existed would strand its users on a 503 (the
+     * VirtualService rule still matches the cookie, the subset has no
+     * endpoint). Only the canary Deployment sets APP_CANARY_ENABLED=true.
+     */
+    private boolean enabled = false;
+
+    /**
+     * Which track this pod is. Injected from the APP_TRACK env var, which both
+     * Deployments already set. Everything in the decision table keys off this.
+     */
+    private String track = "stable";
+
+    /** Must match the regex in the VirtualService's pilot-run rule. */
+    private String cookieName = "canary";
+
+    /** Must match the regex in the VirtualService's pilot-run rule. */
+    private String cookieValue = "always";
+
+    /**
+     * Kept in step with the manual bookmarklet the pilot guide used to hand
+     * out. It bounds how long a stale cookie can survive if every server-side
+     * eviction path somehow fails.
+     */
+    private Duration cookieMaxAge = Duration.ofHours(8);
+
+    /**
+     * Cookie Path. Scoped to the app's context prefix, NOT "/".
+     *
+     * This deliberately departs from the design document, which suggested "/"
+     * so that /actuator would switch tracks too. This app does not need that:
+     * kubelet probes reach the pod directly, never through Envoy. Meanwhile
+     * SecurityConfig already scopes XSRF-TOKEN to the context prefix so a
+     * sibling app on the same gateway host cannot clobber it (review F8) —
+     * a host-wide routing cookie would break that same rule.
+     *
+     * Consequence to be aware of: the VirtualService pilot-run rule has no uri
+     * match, so requests outside the prefix simply stop carrying the cookie and
+     * fall through to the stable route. That is the intended behaviour.
+     */
+    private String cookiePath = "/";
+
+    /**
+     * Roster file. The ConfigMap is mounted as a DIRECTORY, never with subPath:
+     * kubelet swaps the ..data symlink atomically on update, and a subPath
+     * mount is bound to the original inode and would never see a change.
+     */
+    private Path rosterFile = Path.of("/app/canary/pilot-users.txt");
+
+    /**
+     * Where to send the browser after a track switch.
+     *
+     * Cross-track redirects deliberately ignore the saved request: that URL was
+     * resolved against the OTHER track's build, and a route the new frontend
+     * renamed would land the user on a 404. One extra hop buys a guaranteed
+     * valid landing page.
+     */
+    private String entryPath = "/gui_epmmFormQuery/web/";
+
+    /** True when this pod is running the canary track. */
+    public boolean isCanaryTrack() {
+        return "canary".equalsIgnoreCase(track);
+    }
+
+    public boolean isEnabled() { return enabled; }
+    public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+    public String getTrack() { return track; }
+    public void setTrack(String track) { this.track = track; }
+
+    public String getCookieName() { return cookieName; }
+    public void setCookieName(String cookieName) { this.cookieName = cookieName; }
+
+    public String getCookieValue() { return cookieValue; }
+    public void setCookieValue(String cookieValue) { this.cookieValue = cookieValue; }
+
+    public Duration getCookieMaxAge() { return cookieMaxAge; }
+    public void setCookieMaxAge(Duration cookieMaxAge) { this.cookieMaxAge = cookieMaxAge; }
+
+    public String getCookiePath() { return cookiePath; }
+    public void setCookiePath(String cookiePath) { this.cookiePath = cookiePath; }
+
+    public Path getRosterFile() { return rosterFile; }
+    public void setRosterFile(Path rosterFile) { this.rosterFile = rosterFile; }
+
+    public String getEntryPath() { return entryPath; }
+    public void setEntryPath(String entryPath) { this.entryPath = entryPath; }
+}

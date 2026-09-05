@@ -1,0 +1,146 @@
+{
+  "project": "pmc-epmmformquerygui",
+  "branchName": "ralph/canary-static-assets",
+  "description": "BFF canary static-asset correctness. Java 17 / Spring Boot 3.5.16 / Maven project at dev/spring_oauth2_backend (Maven module in backend/). NOT a TypeScript project: the typecheck equivalent is `mvn -B test-compile` and tests are `mvn -B test`, both run from the backend/ directory. Baseline is 92 passing tests; no story may regress them. Problem being fixed: static resources are served with Cache-Control: no-cache but the only validator Spring emits is Last-Modified (spring.web.resources.cache.use-last-modified defaults to true and nothing overrides it). Because the canary image is always built after stable, its files are always newer, so a user returning from canary to stable gets a 304 and keeps running canary's bytes. Full analysis in dev/k8s/tasks/prd-bff-canary-static-assets.md; operations context in dev/k8s/canary-manual/canary-ops-runbook.md. Scope is the spring_oauth2_backend repo only (its default branch is master, not main) - doc updates that live in the dev/k8s repo are deliberately excluded.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Add ContentHashEtagGenerator (class and unit tests only, not wired)",
+      "description": "As a developer, I need a content-based ETag generator so that HTTP cache validation can compare file content instead of timestamps.",
+      "acceptanceCriteria": [
+        "Create backend/src/main/java/com/example/epmmformquery/config/ContentHashEtagGenerator.java implementing java.util.function.Function<org.springframework.core.io.Resource, String>",
+        "Returns a hex SHA-256 hash of the resource bytes (first 16 hex chars is enough); Spring adds the surrounding quotes itself",
+        "Memoizes results in a ConcurrentHashMap keyed on the resource URL, falling back to getDescription() when getURL() throws; jar resources never change at runtime so no invalidation is needed",
+        "Returns null rather than throwing when a resource cannot be read, and logs a warning - this code runs on 100% of production traffic and must degrade to 'no validator' instead of a 5xx",
+        "Add backend/src/test/java/com/example/epmmformquery/config/ContentHashEtagGeneratorTest.java",
+        "Test: two resources with different bytes produce different ETags",
+        "Test: two resources with identical bytes produce identical ETags",
+        "Test: a resource whose getInputStream() throws returns null and does not propagate the exception",
+        "Test: calling the generator twice for the same resource opens the stream only once (assert with a counting Resource wrapper) - this proves memoization",
+        "Do NOT wire it into WebAppConfig in this story - this story adds the class only and must produce zero behavior change",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions in the 92 existing tests"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "Wire ETag into the static resource handler and disable Last-Modified",
+      "description": "As a pilot user, I want the browser to revalidate static assets by content so that returning from canary to stable does not leave me running canary's files.",
+      "acceptanceCriteria": [
+        "In WebAppConfig.addResourceHandlers, add .setEtagGenerator(new ContentHashEtagGenerator()) and .setUseLastModified(false) to the existing registration (both methods exist on ResourceHandlerRegistration in spring-webmvc 6.2.19)",
+        "Keep .setCacheControl(CacheControl.noCache()) - cache headers must remain sourced from this one place, because ResourceHttpRequestHandler overwrites Cache-Control via response.setHeader() and would silently clobber any filter that sets it",
+        "Do NOT add spring.web.resources.cache.use-last-modified to application.yml - that property only affects Spring Boot's auto-registered handler, not the one registered manually in WebAppConfig",
+        "Add backend/src/test/java/com/example/epmmformquery/config/StaticAssetCachingTest.java using @SpringBootTest, @AutoConfigureMockMvc and @ActiveProfiles(\"test\")",
+        "REGRESSION TEST - write this one first and confirm it FAILS before making the change: GET a static asset with If-Modified-Since set to a far-future date must return 200, not 304. Returning 304 there is the exact bug being fixed",
+        "Test: a static asset response carries an ETag header and carries NO Last-Modified header",
+        "Test: GET with a matching If-None-Match returns 304",
+        "Test: GET with a non-matching If-None-Match returns 200",
+        "Test: index.html served through the SPA fallback also carries an ETag and no Last-Modified",
+        "Test: Cache-Control is still no-cache on both index.html and assets",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "Log canary evictions in CanaryEvictionFilter",
+      "description": "As an on-call engineer, I want evictions to appear in the logs so that I can tell a deliberate eviction from a fault.",
+      "acceptanceCriteria": [
+        "In CanaryEvictionFilter.doFilterInternal, log at INFO when an eviction actually occurs; today the filter only logs on exceptions, so a successful eviction is completely invisible",
+        "Use the same shape as CanarySwitch line 75 (canary {action}: redirecting to {path}) so that grep 'canary EVICT_TO_STABLE' matches on both the login-time and the navigation-time code paths",
+        "Include the resolved username and whether the cause was roster removal or the master switch being off",
+        "Do NOT log on requests that are passed through - this filter runs on every request served by the canary pod",
+        "Extend CanaryEvictionFilterTest: an eviction produces exactly one INFO log line (use Spring Boot's OutputCaptureExtension or a logback ListAppender)",
+        "Extend CanaryEvictionFilterTest: a passed-through request produces no log output",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "Add the self-service canary leave endpoint",
+      "description": "As a pilot user, I want to return to stable by visiting a URL so that a broken canary frontend does not trap me with no way out.",
+      "acceptanceCriteria": [
+        "Add CanaryLeaveController in com.example.epmmformquery.canary mapping GET to the full path ${app.context-prefix}/canary/leave, written explicitly - this project deliberately does not set server.servlet.context-path and has no path-prefix configuration",
+        "Do NOT place it under /page/ - ExternalPageController maps @GetMapping(\"/{pageName:[a-z0-9-]{1,40}}\") which would capture the name, that controller is Fortify-hardened, and /gui_epmmFormQuery/page/** currently 404s anyway because that controller is mapped at bare /page",
+        "Reuse CanaryCookies.clear() to expire the cookie so Path, Secure and SameSite match exactly what CanaryCookies.issue() sent - mismatched attributes do not clear a cookie",
+        "Set Cache-Control: no-store and return 302 to app.canary.entry-path",
+        "Add the path to the permitAll list in SecurityConfig.securityFilterChain - it must work for an unauthenticated user",
+        "Make CanaryEvictionFilter pass this path through so the endpoint's own redirect is what takes effect",
+        "Add backend/src/test/java/com/example/epmmformquery/canary/CanaryLeaveControllerTest.java",
+        "Test: returns 302 to app.canary.entry-path",
+        "Test: Set-Cookie expires the canary cookie with Path=/gui_epmmFormQuery and Max-Age=0",
+        "Test: response carries Cache-Control: no-store",
+        "Test: calling it with no canary cookie present still returns 302 and does not error (idempotent)",
+        "Test: an unauthenticated request returns 302 and not 401",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "Replace the SPA fallback extension allow-list with a dot rule",
+      "description": "As a platform maintainer, I want the SPA fallback to behave the same for any frontend build output so that one BFF serves React and dart2js identically.",
+      "acceptanceCriteria": [
+        "Remove the hardcoded EXT set from WebAppConfig",
+        "Replace hasExt() with a rule based on whether the last path segment contains a dot: contains a dot means treat as a file request and 404 when missing; no dot means serve index.html",
+        "Add backend/src/test/java/com/example/epmmformquery/config/SpaFallbackTest.java",
+        "Test: /gui_epmmFormQuery/web/some/deep/route returns 200 with index.html content",
+        "Test: /gui_epmmFormQuery/web/missing.js returns 404, not index.html",
+        "Test: /gui_epmmFormQuery/web/missing.dart.js.map returns 404 - this is the dart2js source map case the old allow-list served as HTML with a 200",
+        "Test: /gui_epmmFormQuery/web/missing.bin and /gui_epmmFormQuery/web/missing.webmanifest return 404",
+        "Test: the existing asset path-stripping fallback in the PathResourceResolver still resolves",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-006",
+      "title": "Check the frontend bundle is present at startup",
+      "description": "As a platform maintainer, I want a loud error when the SPA bundle is missing so that a bad image does not silently 404 every page.",
+      "acceptanceCriteria": [
+        "On application startup, verify index.html resolves under app.frontend.resource-location",
+        "When it is missing, log at ERROR including the configured resource-location and classpath-base values",
+        "Do NOT fail startup - log and continue",
+        "Add backend/src/test/java/com/example/epmmformquery/config/FrontendBundlePresenceTest.java covering both the present and the missing case",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-007",
+      "title": "Extract the Dockerfile and align the SPA injection path",
+      "description": "As a release engineer, I want the image build to inject the SPA where the application actually reads it so that the bundle is not silently absent.",
+      "acceptanceCriteria": [
+        "Extract the Dockerfile from section 14 of pmc-epmmformquerygui-COMPLETE.md into a real Dockerfile at the repo root",
+        "Set STATIC_DIR so the injection destination equals app.frontend.classpath-base (gui_epmmFormQuery/web); the value carried in the doc is dist, which does not match and would 404 the entire SPA",
+        "Change the post-injection verification step so it greps the path the application actually reads - today it greps its own ${PROJECT_NAME}/${STATIC_DIR}, so it passes even when the path is wrong",
+        "Add a comment tying STATIC_DIR to app.frontend.classpath-base so the two cannot drift apart unnoticed",
+        "Update the Commands section of CLAUDE.md, which currently says the Dockerfile has not been extracted yet",
+        "mvn -B test-compile passes",
+        "mvn -B test passes with no regressions (no application code changes expected in this story)"
+      ],
+      "priority": 7,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}

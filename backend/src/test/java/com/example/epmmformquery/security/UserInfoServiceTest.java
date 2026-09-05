@@ -13,6 +13,7 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.oidc.OidcIdToken;
 import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser;
 
+import com.example.epmmformquery.canary.CanaryProperties;
 import com.example.epmmformquery.model.UserInfo;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,7 +26,8 @@ import static org.mockito.Mockito.mock;
  */
 class UserInfoServiceTest {
 
-    UserInfoService service = new UserInfoService(mock(OAuth2AuthorizedClientService.class));
+    UserInfoService service = new UserInfoService(
+            mock(OAuth2AuthorizedClientService.class), new CanaryProperties());
 
     @AfterEach
     void tearDown() {

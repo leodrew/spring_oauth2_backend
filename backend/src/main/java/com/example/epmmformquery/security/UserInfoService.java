@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
 
+import com.example.epmmformquery.canary.CanaryProperties;
 import com.example.epmmformquery.model.UserInfo;
 
 /**
@@ -44,9 +45,12 @@ public class UserInfoService {
     private static final String REALM_ROLE_PREFIX = "ROLE_";
 
     private final OAuth2AuthorizedClientService authorizedClientService;
+    private final CanaryProperties canaryProperties;
 
-    public UserInfoService(OAuth2AuthorizedClientService authorizedClientService) {
+    public UserInfoService(OAuth2AuthorizedClientService authorizedClientService,
+                           CanaryProperties canaryProperties) {
         this.authorizedClientService = authorizedClientService;
+        this.canaryProperties = canaryProperties;
     }
 
     /**
@@ -90,7 +94,9 @@ public class UserInfoService {
 
         List<String> roles = extractRoles(principal);
 
-        return new UserInfo(username, subject, email, name, given, family, roles);
+        // Track is not a claim; it tells the SPA which build it is talking to.
+        return new UserInfo(username, subject, email, name, given, family, roles,
+                canaryProperties.getTrack());
     }
 
     /**

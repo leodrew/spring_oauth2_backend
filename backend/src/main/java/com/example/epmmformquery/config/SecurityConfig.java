@@ -29,6 +29,8 @@ import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
+import com.example.epmmformquery.canary.CanaryEvictionFilter;
+import com.example.epmmformquery.canary.CanarySwitch;
 import com.example.epmmformquery.security.KeycloakLogoutSuccessHandler;
 import com.example.epmmformquery.security.LoginSuccessHandler;
 import com.example.epmmformquery.security.PrivilegeCheckFilter;
@@ -70,6 +72,8 @@ public class SecurityConfig {
     private final KeycloakLogoutSuccessHandler keycloakLogoutSuccessHandler;
     private final SecurityLoggingFilter securityLoggingFilter;
     private final PrivilegeCheckFilter privilegeCheckFilter;
+    private final CanaryEvictionFilter canaryEvictionFilter;
+    private final CanarySwitch canarySwitch;
 
     @Value("${app.context-prefix:}")
     private String contextPrefix;
@@ -101,7 +105,9 @@ public class SecurityConfig {
                           SessionRegistry sessionRegistry,
                           KeycloakLogoutSuccessHandler keycloakLogoutSuccessHandler,
                           SecurityLoggingFilter securityLoggingFilter,
-                          PrivilegeCheckFilter privilegeCheckFilter) {
+                          PrivilegeCheckFilter privilegeCheckFilter,
+                          CanaryEvictionFilter canaryEvictionFilter,
+                          CanarySwitch canarySwitch) {
         this.authorizedClientRepository = authorizedClientRepository;
         this.authorizedClientManager = authorizedClientManager;
         this.authorizedClientService = authorizedClientService;
@@ -111,6 +117,8 @@ public class SecurityConfig {
         this.keycloakLogoutSuccessHandler = keycloakLogoutSuccessHandler;
         this.securityLoggingFilter = securityLoggingFilter;
         this.privilegeCheckFilter = privilegeCheckFilter;
+        this.canaryEvictionFilter = canaryEvictionFilter;
+        this.canarySwitch = canarySwitch;
     }
 
     /**
@@ -254,6 +262,13 @@ public class SecurityConfig {
 
             .addFilterAfter(securityLoggingFilter, SecurityContextHolderFilter.class)
             .addFilterAfter(tokenRefreshFilter,    SecurityContextHolderFilter.class)
+            // Canary eviction joins THIS chain rather than a second
+            // SecurityFilterChain bean: an unordered second chain would either
+            // fail startup or shadow this one. It needs to sit after the
+            // context holder so it can read the authentication, and it
+            // deliberately passes unauthenticated requests through (see the
+            // guard in CanaryEvictionFilter). Inert on stable.
+            .addFilterAfter(canaryEvictionFilter,  SecurityContextHolderFilter.class)
             .addFilterBefore(privilegeCheckFilter, AuthorizationFilter.class);
 
         return http.build();
@@ -280,6 +295,12 @@ public class SecurityConfig {
         return new TokenRefreshFilter(authorizedClientManager);
     }
 
+    /**
+     * The ONLY oauth2Login success handler. It owns both the ea_login_hint
+     * cookie (which is what keeps re-authentication silent) and the canary
+     * track switch. Registering a second success handler would replace this
+     * one and silently disable silent re-auth — see LoginSuccessHandler.
+     */
     @Bean
     public LoginSuccessHandler loginSuccessHandler(HttpSessionRequestCache requestCache) {
         return new LoginSuccessHandler(
@@ -289,7 +310,29 @@ public class SecurityConfig {
                 hintCookieName,
                 hintCookieMaxAge,
                 contextPrefix,
-                hintCookieSecure);
+                hintCookieSecure,
+                canarySwitch);
+    }
+
+    /**
+     * Keeps the servlet container from ALSO registering CanaryEvictionFilter
+     * as a plain filter.
+     *
+     * Spring Boot auto-registers every Filter bean at LOWEST_PRECEDENCE, which
+     * would put a second copy outside the security chain. Because
+     * OncePerRequestFilter marks the request as already filtered, whichever
+     * copy runs first wins — and the outer one runs with an empty
+     * SecurityContext, so it would pass every request through and suppress the
+     * real check inside the chain. That failure is silent: the canary simply
+     * stops being gated. Ordering happens to favour the in-chain copy today;
+     * this makes it not depend on that.
+     */
+    @Bean
+    public FilterRegistrationBean<CanaryEvictionFilter> canaryEvictionFilterRegistration(
+            CanaryEvictionFilter filter) {
+        FilterRegistrationBean<CanaryEvictionFilter> reg = new FilterRegistrationBean<>(filter);
+        reg.setEnabled(false);
+        return reg;
     }
 
     @Bean

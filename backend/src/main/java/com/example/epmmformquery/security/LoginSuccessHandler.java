@@ -7,6 +7,8 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepo
 import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
 import org.springframework.security.web.savedrequest.RequestCache;
 
+import com.example.epmmformquery.canary.CanarySwitch;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,6 +23,12 @@ import jakarta.servlet.http.HttpServletResponse;
  * Cookie is HttpOnly + Secure to mitigate XSS / CSRF amplification.
  * Value is just "1" — we don't need to store anything sensitive; the
  * presence of the cookie is the signal.
+ *
+ * It also carries the canary track switch (see CanarySwitch). That lives here,
+ * rather than in a second success handler registered on oauth2Login, precisely
+ * because a second handler would REPLACE this one and take the hint cookie
+ * with it — silently disabling silent re-auth. Keep this the only success
+ * handler.
  */
 public class LoginSuccessHandler extends SavedRequestAwareAuthenticationSuccessHandler {
 
@@ -28,6 +36,7 @@ public class LoginSuccessHandler extends SavedRequestAwareAuthenticationSuccessH
     private final int hintCookieMaxAge;
     private final String cookiePath;
     private final boolean cookieSecure;
+    private final CanarySwitch canarySwitch;
     @SuppressWarnings("unused")  // retained for future per-user logic (e.g. token introspection)
     private final OAuth2AuthorizedClientRepository authorizedClientRepository;
 
@@ -37,7 +46,8 @@ public class LoginSuccessHandler extends SavedRequestAwareAuthenticationSuccessH
                                String hintCookieName,
                                int hintCookieMaxAge,
                                String cookiePath,
-                               boolean cookieSecure) {
+                               boolean cookieSecure,
+                               CanarySwitch canarySwitch) {
         super.setRequestCache(requestCache);
         super.setDefaultTargetUrl(defaultTargetUrl);
         this.authorizedClientRepository = authorizedClientRepository;
@@ -45,6 +55,7 @@ public class LoginSuccessHandler extends SavedRequestAwareAuthenticationSuccessH
         this.hintCookieMaxAge = hintCookieMaxAge;
         this.cookiePath = cookiePath;
         this.cookieSecure = cookieSecure;
+        this.canarySwitch = canarySwitch;
     }
 
     @Override
@@ -62,6 +73,14 @@ public class LoginSuccessHandler extends SavedRequestAwareAuthenticationSuccessH
         // session.cookie.same-site property only covers the session cookie
         hint.setAttribute("SameSite", "Lax");
         response.addCookie(hint);
+
+        // Canary routing is evaluated AFTER the hint cookie is written, so a
+        // user who gets redirected across tracks still carries it and their
+        // re-authentication on the other pod stays silent (prompt=none).
+        // Returns true only when it has already written cookie + redirect.
+        if (canarySwitch.applyOnLoginSuccess(request, response, authentication)) {
+            return;
+        }
 
         super.onAuthenticationSuccess(request, response, authentication);
     }

@@ -60,6 +60,28 @@ app:
                                   # requests (503) — the LDAP logic is a stub;
                                   # fail closed, not silently open (review F17)
 
+  # Canary track routing -----------------------------------------------------
+  # Issues the routing cookie the Istio VirtualService matches on, so pilot
+  # users no longer paste a bookmarklet. Every default keeps traffic on stable.
+  canary:
+    # Only the canary Deployment sets this true. A stable pod handing out
+    # cookies while the canary sits at replicas 0 would strand its users on a
+    # 503 — the VirtualService rule matches, the subset has no endpoint.
+    enabled: ${APP_CANARY_ENABLED:false}
+    # Both Deployments already set APP_TRACK.
+    track: ${APP_TRACK:stable}
+    cookie-max-age: 8h
+    # Scoped like XSRF-TOKEN, not host-wide: a sibling app on the same gateway
+    # host must not be switched by our cookie (review F8 reasoning).
+    cookie-path: ${app.context-prefix}
+    # Mounted as a DIRECTORY from a mutable ConfigMap. Never use subPath: a
+    # subPath mount never sees kubelet's atomic ..data swap.
+    roster-file: /app/canary/pilot-users.txt
+    roster-reload-ms: 30000
+    # Cross-track redirects land here rather than on the saved request, which
+    # was resolved against the other track's frontend build.
+    entry-path: ${app.context-prefix}/web/
+
 # Server settings — context-path NOT set on purpose (v4 design)
 server:
   port: 8080
@@ -89,6 +111,15 @@ server:
 
 # Spring Security OAuth2 client ------------------------------------------------
 spring:
+  # ScheduledTokenRefreshTask (every 60s, calls Keycloak, walks SessionRegistry)
+  # and CanaryPilotRoster.reload() (every 30s) share this pool. At the default
+  # size of 1 a slow Keycloak call would queue the roster reload behind it and
+  # make "how long until a roster change takes effect" unpredictable.
+  task:
+    scheduling:
+      pool:
+        size: 2
+
   security:
     oauth2:
       client:

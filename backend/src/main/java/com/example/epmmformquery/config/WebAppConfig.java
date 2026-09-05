@@ -14,16 +14,28 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.resource.PathResourceResolver;
 
 /**
- * V4 component (kept as-is from your existing project).
- * Serves the Flutter SPA bundle from the classpath with SPA fallback to
- * index.html for client-side routes (paths without file extensions).
+ * Serves the Vite-built React SPA bundle from the classpath, with SPA fallback
+ * to index.html for client-side routes (paths without file extensions).
+ *
+ * CACHE HEADERS ARE SET HERE AND NOWHERE ELSE. noCache() means "store it, but
+ * revalidate every time", which is what makes canary track switching safe:
+ * index.html is always fetched from whichever pod the routing cookie selected,
+ * so a browser can never render one track's HTML against the other track's
+ * assets. Vite's content-hashed filenames make that doubly true.
+ *
+ * If you ever want long-lived caching for hashed assets, you must remove
+ * setCacheControl in the SAME change that introduces a header-setting filter.
+ * ResourceHttpRequestHandler applies its cache control via
+ * WebContentGenerator.prepareResponse(), which calls response.setHeader() —
+ * it REPLACES whatever a filter set earlier, so adding a filter on its own
+ * would silently do nothing.
  */
 @Configuration
 public class WebAppConfig implements WebMvcConfigurer {
 
     private static final Set<String> EXT = Set.of(
             "js", "css", "png", "jpg", "jpeg", "gif", "svg", "ico",
-            "dart", "json", "wasm", "woff", "woff2", "ttf", "otf",
+            "json", "wasm", "woff", "woff2", "ttf", "otf",
             "mp3", "mp4", "webp"
     );
 

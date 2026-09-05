@@ -22,7 +22,13 @@ public record UserInfo(
         String fullName,        // name claim
         String givenName,
         String familyName,
-        List<String> roles
+        List<String> roles,
+        // Which deployment track served this response ("stable" / "canary").
+        // Not a claim — it comes from app.canary.track. The SPA shows a "test
+        // build" banner when this is "canary", so pilot users can tell which
+        // version they are on without opening devtools to read the
+        // x-app-track response header the VirtualService sets.
+        String track
 ) {
     public UserInfo {
         // Defensive copy + null safety
