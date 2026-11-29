@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 139.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 140.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -126,4 +126,16 @@ Started: Sun Nov 29 13:58:00 2026
   - `OncePerRequestFilter.shouldNotFilter` is protected, so a test in the same package can call it directly — handy to assert "this filter is inert on track X" without building a filter chain.
   - `CanaryTrackDeciderTest` now has a `decider(CanaryProperties, String... roster)` helper using `Files.createTempFile` — use it when a scenario needs two pods with DIFFERENT rosters (the old `decider(boolean, String)` always writes the same file with "leo").
   - The production value of APP_CANARY_ENABLED on stable lives in dev/k8s (§10 K-1), not here — jar defaults never reach prod (replace semantics).
+---
+
+## 2026-11-29 - US-004
+- `CanaryTrackDecider` gains `evictionCause()` + public `CAUSE_MASTER_SWITCH_OFF` / `CAUSE_ROSTER_REMOVAL`: the single home of the cause rule (master switch checked first, so off = master-switch-off even for a rostered user). `CanaryEvictionFilter` dropped its private constants and calls `decider.evictionCause()`; its log output is byte-identical (CanaryEvictionFilterTest unchanged and green).
+- `CanarySwitch` logs `canary EVICT_TO_STABLE: redirecting to {entry} (user={u}, cause={c})` for login-time evictions and `canary SWITCH_TO_CANARY: redirecting to {entry} (user={u})` for the switch; user= is `CanaryUsernames.of(auth)` (resolved once, reused for decide() and the log).
+- `LoginSuccessHandlerCanaryTest`: logback ListAppender on CanarySwitch (pinned INFO, restored after); every NONE-path test now asserts no `canary ` INFO line; the switch test asserts exactly one SWITCH line; the roster-removal eviction test asserts via shared `assertEvictionLogged(cause)` (also asserts the sub is NOT in the line); new `canaryPodWithMasterSwitchOffEvictsAtLoginWithThatCause` (user still rostered -> cause=master-switch-off).
+- RED observed first: 3 failures, all on the new log assertions. GREEN: 140/140 (`mvn -B -o test`).
+- Repo-root CLAUDE.md log bullet amended: cause rule lives in `evictionCause()`, SWITCH_TO_CANARY is the one deliberate non-exit log line.
+- Files: canary/CanaryTrackDecider.java, canary/CanarySwitch.java, canary/CanaryEvictionFilter.java, test canary/LoginSuccessHandlerCanaryTest.java, CLAUDE.md.
+- **Learnings for future iterations:**
+  - In `LoginSuccessHandlerCanaryTest` the OIDC `sub` is `6f1e6b2c-...` and preferred_username is the arg to `authAs()` — assert the sub is absent from a log line to prove `getName()` wasn't used.
+  - AssertJ `singleElement().asString()` gives a fluent string assert on the one list element — compact "exactly one line, shaped like X" check.
 ---

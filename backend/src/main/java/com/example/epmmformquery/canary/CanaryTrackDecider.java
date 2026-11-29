@@ -73,4 +73,29 @@ public class CanaryTrackDecider {
         }
         return pilot ? CanaryAction.NONE : CanaryAction.EVICT_TO_STABLE;
     }
+
+    /** Eviction cause when the canary is being wound down (master switch off). */
+    public static final String CAUSE_MASTER_SWITCH_OFF = "master-switch-off";
+
+    /** Eviction cause when the user is no longer on the pilot roster. */
+    public static final String CAUSE_ROSTER_REMOVAL = "roster-removal";
+
+    /**
+     * Why an {@link CanaryAction#EVICT_TO_STABLE} returned by {@link #decide}
+     * happened, as it appears in the {@code cause=} field of the eviction log.
+     *
+     * Lives here, next to the state table, because both the login-time exit
+     * (CanarySwitch) and the navigation-time exit (CanaryEvictionFilter) report
+     * it, and two copies of the rule would drift: one grep over the logs has to
+     * mean the same thing for both. The table evicts on the canary track for
+     * exactly two reasons and checks the master switch first, so a disabled
+     * canary is always the switch and never the roster — even for a user who
+     * is still listed.
+     *
+     * Only meaningful for an eviction; callers must not use it to describe any
+     * other action.
+     */
+    public String evictionCause() {
+        return props.isEnabled() ? CAUSE_ROSTER_REMOVAL : CAUSE_MASTER_SWITCH_OFF;
+    }
 }

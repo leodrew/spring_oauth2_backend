@@ -7,8 +7,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.Authentication;
@@ -40,6 +47,41 @@ class LoginSuccessHandlerCanaryTest {
     Path tempDir;
 
     private static final String HINT = "ea_login_hint";
+
+    /**
+     * Log capture for CanarySwitch. The login-time exit must log in exactly the
+     * shape CanaryEvictionFilter and CanaryLeaveController use, so a single
+     * grep 'canary EVICT_TO_STABLE' finds every exit with its user and cause.
+     */
+    private ch.qos.logback.classic.Logger switchLogger;
+    private ListAppender<ILoggingEvent> logs;
+
+    @BeforeEach
+    void captureSwitchLogs() {
+        switchLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CanarySwitch.class);
+        // Pinned, not inherited: an earlier @SpringBootTest in the same
+        // surefire JVM may have reconfigured logback.
+        switchLogger.setLevel(Level.INFO);
+        logs = new ListAppender<>();
+        logs.start();
+        switchLogger.addAppender(logs);
+    }
+
+    @AfterEach
+    void releaseSwitchLogs() {
+        switchLogger.detachAppender(logs);
+        switchLogger.setLevel(null);
+        logs.stop();
+    }
+
+    /** Every INFO line CanarySwitch wrote that belongs to canary routing. */
+    private List<String> canaryInfoLines() {
+        return logs.list.stream()
+                .filter(e -> e.getLevel() == Level.INFO)
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(m -> m.startsWith("canary "))
+                .toList();
+    }
 
     private CanaryProperties props(String track, boolean enabled) {
         CanaryProperties p = new CanaryProperties();
@@ -117,6 +159,7 @@ class LoginSuccessHandlerCanaryTest {
 
         assertThat(setCookies(res)).noneMatch(c -> c.contains("canary="));
         assertThat(res.getCookie(HINT)).isNotNull();
+        assertThat(canaryInfoLines()).as("the NONE path logs nothing").isEmpty();
     }
 
     @Test
@@ -130,6 +173,7 @@ class LoginSuccessHandlerCanaryTest {
         // Falls through to the saved-request flow, which lands on the default target.
         assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
         assertThat(setCookies(res)).noneMatch(c -> c.contains("canary=always"));
+        assertThat(canaryInfoLines()).as("the NONE path logs nothing").isEmpty();
     }
 
     @Test
@@ -145,6 +189,7 @@ class LoginSuccessHandlerCanaryTest {
 
         assertThat(setCookies(res)).noneMatch(c -> c.contains("canary=always"));
         assertThat(res.getCookie(HINT)).isNotNull();
+        assertThat(canaryInfoLines()).as("the NONE path logs nothing").isEmpty();
     }
 
     @Test
@@ -161,6 +206,7 @@ class LoginSuccessHandlerCanaryTest {
 
         assertThat(setCookies(res)).noneMatch(c -> c.contains("canary=always"));
         assertThat(res.getCookie(HINT)).isNotNull();
+        assertThat(canaryInfoLines()).as("the NONE path logs nothing").isEmpty();
     }
 
     /**
@@ -177,6 +223,12 @@ class LoginSuccessHandlerCanaryTest {
         handler.onAuthenticationSuccess(
                 new MockHttpServletRequest("GET", "/gui_epmmFormQuery/web/"), res, authAs("leo"));
 
+        assertThat(canaryInfoLines())
+                .as("the switch is the one deliberate non-exit canary log line")
+                .singleElement().asString()
+                .startsWith("canary SWITCH_TO_CANARY: redirecting to /gui_epmmFormQuery/web/")
+                .contains("(user=leo)")
+                .doesNotStartWith("canary EVICT_TO_STABLE");
         assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
         assertThat(setCookies(res))
                 .as("routing cookie scoped to the app prefix, like XSRF-TOKEN")
@@ -200,6 +252,7 @@ class LoginSuccessHandlerCanaryTest {
         assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
         assertThat(setCookies(res)).noneMatch(c -> c.startsWith("canary="));
         assertThat(res.getCookie(HINT)).isNotNull();
+        assertThat(canaryInfoLines()).as("an empty roster switches nobody, silently").isEmpty();
     }
 
     @Test
@@ -217,5 +270,44 @@ class LoginSuccessHandlerCanaryTest {
         assertThat(setCookies(res)).anyMatch(c -> c.startsWith("canary=") && c.contains("Max-Age=0"));
         assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
         assertThat(res.getCookie(HINT)).isNotNull();
+        assertEvictionLogged("roster-removal");
+    }
+
+    /**
+     * Wind-down: the canary pod runs with the master switch off, and a user
+     * who re-authenticates there is drained. The cause must say so — a
+     * wind-down evicts everyone at once, and that burst must not read as the
+     * roster file having been emptied.
+     */
+    @Test
+    void canaryPodWithMasterSwitchOffEvictsAtLoginWithThatCause() throws Exception {
+        // Still on the roster: proves the cause comes from the switch, not the roster.
+        LoginSuccessHandler handler = handler(props("canary", false), "leo");
+
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/gui_epmmFormQuery/web/");
+        req.setCookies(new Cookie("canary", "always"));
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        handler.onAuthenticationSuccess(req, res, authAs("leo"));
+
+        assertThat(setCookies(res)).anyMatch(c -> c.startsWith("canary=") && c.contains("Max-Age=0"));
+        assertThat(res.getCookie(HINT)).isNotNull();
+        assertEvictionLogged("master-switch-off");
+    }
+
+    /**
+     * Same shape as CanaryEvictionFilter and CanaryLeaveController, so one
+     * grep 'canary EVICT_TO_STABLE' finds the login-time exit too. user= is
+     * the preferred_username, never the sub that Authentication.getName()
+     * returns here.
+     */
+    private void assertEvictionLogged(String cause) {
+        assertThat(canaryInfoLines())
+                .singleElement().asString()
+                .startsWith("canary EVICT_TO_STABLE: redirecting to /gui_epmmFormQuery/web/")
+                .contains("user=leo")
+                .doesNotContain("6f1e6b2c-0000-4a11-9d33-abcdef123456")
+                .contains("cause=" + cause)
+                .endsWith("(user=leo, cause=" + cause + ")");
     }
 }

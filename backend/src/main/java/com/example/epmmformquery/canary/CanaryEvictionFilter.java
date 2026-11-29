@@ -32,10 +32,6 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(CanaryEvictionFilter.class);
 
-    /** Why a user was sent back to stable, as it appears in the log line. */
-    private static final String CAUSE_MASTER_SWITCH_OFF = "master-switch-off";
-    private static final String CAUSE_ROSTER_REMOVAL = "roster-removal";
-
     private final CanaryTrackDecider decider;
     private final CanaryCookies cookies;
     private final CanaryProperties props;
@@ -145,11 +141,9 @@ public class CanaryEvictionFilter extends OncePerRequestFilter {
             return null;
         }
 
-        // The decider evicts on the canary track for exactly two reasons (see
-        // its state table), and the master switch is checked first, so a
-        // disabled canary is always the switch and never the roster.
-        return new Eviction(username,
-                props.isEnabled() ? CAUSE_ROSTER_REMOVAL : CAUSE_MASTER_SWITCH_OFF);
+        // The cause rule is the decider's, shared with the login-time exit in
+        // CanarySwitch, so both log lines mean the same thing.
+        return new Eviction(username, decider.evictionCause());
     }
 
     /**

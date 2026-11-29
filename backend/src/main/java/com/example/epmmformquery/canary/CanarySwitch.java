@@ -52,8 +52,10 @@ public class CanarySwitch {
                                        Authentication authentication) throws IOException {
 
         CanaryAction action;
+        String username;
         try {
-            action = decider.decide(CanaryUsernames.of(authentication), cookies.present(request));
+            username = CanaryUsernames.of(authentication);
+            action = decider.decide(username, cookies.present(request));
         } catch (Exception e) {
             // This runs on 100% of production logins. Canary routing is a
             // convenience; being able to log in is not. Any failure here means
@@ -72,7 +74,20 @@ public class CanarySwitch {
         // A cached 302 would pin the browser to a stale routing decision.
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
 
-        log.info("canary {}: redirecting to {}", action, props.getEntryPath());
+        if (action == CanaryAction.EVICT_TO_STABLE) {
+            // Exactly the shape CanaryEvictionFilter and CanaryLeaveController
+            // log, so one grep 'canary EVICT_TO_STABLE' finds every exit. user=
+            // is the preferred_username (the roster key), never getName() — that
+            // is the opaque sub. The cause rule is the decider's, shared with
+            // the filter, so a wind-down never reads as an emptied roster.
+            log.info("canary {}: redirecting to {} (user={}, cause={})",
+                    action, props.getEntryPath(), username, decider.evictionCause());
+        } else {
+            // The one deliberate non-exit canary log line: an entry. Its prefix
+            // differs from the exits', so the exit grep never counts it.
+            log.info("canary {}: redirecting to {} (user={})",
+                    action, props.getEntryPath(), username);
+        }
 
         // Deliberately NOT the saved request: that URL was resolved against the
         // other track's frontend build, and a route the new bundle renamed
