@@ -199,3 +199,13 @@ Started: Sun Nov 29 13:58:00 2026
   - Hit an app-port endpoint before scraping if you assert on `http_server_requests` — the meter only exists after a request is recorded.
   - Docs + workspace CLAUDE.md Critical-constraints bullet for the management port are US-010's scope (left for it deliberately).
 ---
+
+## 2026-11-29 14:35 - US-010
+- New `docs/observability.md`: 8080 app vs 8081 management (internal only, not in Service/VirtualService), endpoint/auth table for 8081 (health/readiness/liveness/prometheus/info/mappings permitAll, else denyAll, all stateless), why the port-matched management chain exists, `application`/`track` common tags, Istio metrics merging via `prometheus.io/*` pod annotations -> sidecar `:15020/stats/prometheus` (ALLOW-only AuthorizationPolicy unchanged; PodMonitor alternative would need a rule), the per-track 5xx-ratio PromQL plus variants, PRD §7 two-step rollout (image first; then ConfigMap port/base-path + probes to 8081 in ONE apply, half = 404 probes), in-pod quick checks.
+- Repo-root `CLAUDE.md`: docs list line for `docs/observability.md`; Critical constraints bullet on the management port / its own port-matched chain (no gateway routing, no merging into the main chain).
+- Docs only, no Java touched. Tests 152/152 (typecheck + test via `mvn -o -B test`).
+- Files: docs/observability.md, CLAUDE.md, ralph/prd.json, ralph/progress.txt
+- **Learnings for future iterations:**
+  - `http_server_requests` only publishes count/sum/max by default; any p95 PromQL needs percentile histograms enabled first, so docs should not present bucket queries as working out of the box.
+  - Repo-root `CLAUDE.md` is LF in the working copy, so plain perl `-0pi` edits are safe there (check `grep -c $'\r'` first).
+---
