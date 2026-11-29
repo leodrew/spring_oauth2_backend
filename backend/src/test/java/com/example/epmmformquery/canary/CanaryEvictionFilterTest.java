@@ -94,7 +94,7 @@ class CanaryEvictionFilterTest {
         CanaryPilotRoster roster = new CanaryPilotRoster(p);
         roster.reload();
 
-        return new CanaryEvictionFilter(new CanaryTrackDecider(p, roster), new CanaryCookies(p), p);
+        return new CanaryEvictionFilter(new CanaryTrackDecider(p, roster), new CanaryCookies(p, "/gui_epmmFormQuery"), p);
     }
 
     /** A plain browser navigation carrying the routing cookie. */

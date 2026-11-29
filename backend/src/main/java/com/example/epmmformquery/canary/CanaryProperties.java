@@ -73,7 +73,7 @@ public class CanaryProperties {
      * match, so requests outside the prefix simply stop carrying the cookie and
      * fall through to the stable route. That is the intended behaviour.
      *
-     * WHY THE JAVA DEFAULT IS THE PREFIX TOO, not "/": application.yml sets
+     * WHY UNSET MEANS THE CONTEXT PREFIX, not "/": application.yml sets
      * this from ${app.context-prefix}, but deployed pods do not read that file —
      * the ConfigMap REPLACES it (SPRING_CONFIG_LOCATION). A ConfigMap that drops
      * the cookie-path key falls back to this field. With "/" here, that edit
@@ -83,11 +83,12 @@ public class CanaryProperties {
      * Any cookie issued under a different Path (e.g. "/" from one pod or
      * version, prefix from another) survives every eviction and leave request,
      * and the VirtualService keeps routing the user to canary for the full
-     * cookie max-age (8h). Defaulting to the prefix means a missing key gives
-     * the same Path the yml would have, so issue and clear always agree.
-     * Keep this literal in step with app.context-prefix.
+     * cookie max-age (8h). Unset (null), {@link CanaryCookies} uses the
+     * app.context-prefix the pod actually runs under — the same Path the yml
+     * would have given — so issue and clear always agree, and there is no
+     * second copy of the prefix to go stale (CanaryCookiePathTest).
      */
-    private String cookiePath = "/gui_epmmFormQuery";
+    private String cookiePath;
 
     /**
      * Roster file. The ConfigMap is mounted as a DIRECTORY, never with subPath:

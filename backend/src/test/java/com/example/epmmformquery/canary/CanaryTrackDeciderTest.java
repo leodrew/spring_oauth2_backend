@@ -99,7 +99,7 @@ class CanaryTrackDeciderTest {
         // the user stays on stable. (If they log in again AFTER stable reloads,
         // the reloaded roster says NONE.)
         CanaryEvictionFilter stableFilter = new CanaryEvictionFilter(
-                laggingStable, new CanaryCookies(stableProps), stableProps);
+                laggingStable, new CanaryCookies(stableProps, "/gui_epmmFormQuery"), stableProps);
         assertThat(stableFilter.shouldNotFilter(
                 new MockHttpServletRequest("GET", "/gui_epmmFormQuery/web/")))
                 .as("the eviction filter must never run on stable")

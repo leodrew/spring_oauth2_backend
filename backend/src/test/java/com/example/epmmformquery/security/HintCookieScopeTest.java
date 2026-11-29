@@ -23,7 +23,7 @@ class HintCookieScopeTest {
         CanaryProperties props = new CanaryProperties();
         return new CanarySwitch(
                 new CanaryTrackDecider(props, new CanaryPilotRoster(props)),
-                new CanaryCookies(props),
+                new CanaryCookies(props, "/gui_epmmFormQuery"),
                 props);
     }
 

@@ -2,6 +2,7 @@ package com.example.epmmformquery.canary;
 
 import java.time.Duration;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 
@@ -14,8 +15,14 @@ public class CanaryCookies {
 
     private final CanaryProperties props;
 
-    public CanaryCookies(CanaryProperties props) {
+    /** app.canary.cookie-path when set, otherwise the context prefix. */
+    private final String path;
+
+    public CanaryCookies(CanaryProperties props,
+                         @Value("${app.context-prefix:/}") String contextPrefix) {
         this.props = props;
+        String configured = props.getCookiePath();
+        this.path = (configured == null || configured.isBlank()) ? contextPrefix : configured;
     }
 
     /** Set-Cookie value that routes this browser to canary. */
@@ -39,7 +46,7 @@ public class CanaryCookies {
                 // Scoped to the context prefix rather than host-wide — see
                 // CanaryProperties.cookiePath for why this departs from the
                 // design document.
-                .path(props.getCookiePath())
+                .path(path)
                 .secure(true)
                 // NOT HttpOnly, deliberately: the manual bookmarklet in the
                 // pilot guide stays available as a fallback when automatic

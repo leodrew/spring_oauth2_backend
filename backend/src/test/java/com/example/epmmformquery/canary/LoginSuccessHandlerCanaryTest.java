@@ -101,7 +101,7 @@ class LoginSuccessHandlerCanaryTest {
         roster.reload();
 
         CanarySwitch canarySwitch = new CanarySwitch(
-                new CanaryTrackDecider(p, roster), new CanaryCookies(p), p);
+                new CanaryTrackDecider(p, roster), new CanaryCookies(p, "/gui_epmmFormQuery"), p);
 
         return new LoginSuccessHandler(
                 new HttpSessionRequestCache(), "/gui_epmmFormQuery/web/",

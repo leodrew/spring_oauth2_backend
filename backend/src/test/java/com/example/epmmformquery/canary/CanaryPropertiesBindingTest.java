@@ -5,8 +5,6 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -46,27 +44,8 @@ class CanaryPropertiesBindingTest {
         assertThat(props.getLeavePath()).isEqualTo("/gui_epmmFormQuery/canary/leave");
     }
 
-    @Test
-    void cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing() {
-        // Production ConfigMaps REPLACE the jar's application.yml, so the
-        // ${app.context-prefix} line above never reaches a pod whose ConfigMap
-        // forgot cookie-path — the Java default is what it gets. Bind app.canary.*
-        // from a source that sets everything EXCEPT cookie-path to prove that
-        // default is the context prefix and not "/": a "/" cookie is one that
-        // CanaryCookies.clear() (Path=/gui_epmmFormQuery) can never replace.
-        Map<String, String> withoutCookiePath = Map.of(
-                "app.canary.enabled", "true",
-                "app.canary.track", "canary",
-                "app.canary.cookie-name", "canary",
-                "app.canary.cookie-value", "always",
-                "app.canary.cookie-max-age", "8h");
-        CanaryProperties bound = new Binder(new MapConfigurationPropertySource(withoutCookiePath))
-                .bind("app.canary", CanaryProperties.class)
-                .get();
-
-        assertThat(bound.isEnabled()).isTrue(); // the source really was bound
-        assertThat(bound.getCookiePath()).isEqualTo("/gui_epmmFormQuery");
-    }
+    // The missing-cookie-path fallback is tested at the cookie seam, with a
+    // non-default prefix: CanaryCookiePathTest.
 
     @Test
     void cookieMatchesTheVirtualServiceRule() {
