@@ -9,7 +9,7 @@
 # Usage limits: when an iteration ends with "You've hit your ... limit <dot> resets <time>",
 # the loop waits until the reset (+ margin) and repeats that iteration; it does not
 # count toward max_iterations. A ralph/.interrupted marker carries the review BASE
-# to the repeated iteration (see ralph/CLAUDE.md step 5).
+# to the repeated iteration (see ralph/CLAUDE.md step 3).
 #   --limit-margin-minutes N  wait N min past the announced reset (default 3)
 #   --recheck-minutes N       reset time not understood -> retry every N min (default 15)
 #   --max-wait-hours N        stop (exit 2) if a single wait is longer (default 168)
@@ -326,7 +326,7 @@ if (-not $DryRun -and -not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
 # RALPH_DIR lets ralph/test-limit.ps1 point the loop at a scratch copy of
 # prd.json / progress.txt / prompt; normal runs leave it unset.
 $ScriptDir      = if ($env:RALPH_DIR) { $env:RALPH_DIR } else { $PSScriptRoot }
-# Written when an iteration is cut off by a usage limit; ralph/CLAUDE.md step 5
+# Written when an iteration is cut off by a usage limit; ralph/CLAUDE.md step 3
 # tells the next iteration to take BASE from it and delete it. Git-ignored.
 $InterruptedFile = Join-Path $ScriptDir '.interrupted'
 $PrdFile        = Join-Path $ScriptDir 'prd.json'

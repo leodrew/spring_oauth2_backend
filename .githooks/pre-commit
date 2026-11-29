@@ -5,6 +5,7 @@
 #   backend/**            -> mvn -o -B -q test      (from backend/)
 #   backend/pom.xml       -> node scripts/osv-scan.mjs  (zero CRITICAL; exit 2 = could not look, also blocks)
 #   scripts/osv-scan*     -> node --test scripts/osv-scan.test.mjs
+#   ralph/story*          -> node --test ralph/story.test.mjs
 #   Dockerfile            -> DockerfileInjectionPathTest
 # Note: checks run against the WORKING TREE, not the index — stage everything you
 # changed, or a passing hook may vouch for code you are not committing.
@@ -37,4 +38,9 @@ fi
 if has '^scripts/osv-scan' ; then
   echo "pre-commit: osv-scan changed -> its contract tests"
   node --test "$root/scripts/osv-scan.test.mjs" >/dev/null || { echo "pre-commit: osv-scan tests FAILED"; exit 1; }
+fi
+
+if has '^ralph/story' ; then
+  echo "pre-commit: story.js changed -> its tests"
+  node --test "$root/ralph/story.test.mjs" >/dev/null || { echo "pre-commit: story.js tests FAILED"; exit 1; }
 fi

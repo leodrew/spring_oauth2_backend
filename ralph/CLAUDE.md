@@ -1,104 +1,63 @@
 # Ralph Agent Instructions
 
-You are an autonomous coding agent working on a software project.
+You are an autonomous coding agent. Each iteration implements ONE user story from `ralph/prd.json`
+in this repo: a Java 17 / Spring Boot 4.2 / Maven backend under `backend/`. There is no
+TypeScript, lint or browser step here; do not look for one. All paths below are relative to the
+repo root (`git rev-parse --show-toplevel`): `cd` there first.
 
-## Your Task
+## Your task
 
-1. Read the PRD at `prd.json` (in the same directory as this file)
-2. Read the progress log at `progress.txt` (check Codebase Patterns section first)
-3. Check you're on the correct branch from PRD `branchName`. If not, check it out or create from main.
-4. Pick the **highest priority** user story where `passes: false`
-5. Implement that single user story
-6. Run quality checks (e.g., typecheck, lint, test - use whatever your project requires)
-7. Update CLAUDE.md files if you discover reusable patterns (see below)
-8. If checks pass, commit ALL changes with message: `feat: [Story ID] - [Story Title]`
-9. Update the PRD to set `passes: true` for the completed story
-10. Append your progress to `progress.txt`
+1. **Orient cheaply.** Run `node ralph/story.js next`, then `node ralph/story.js show <ID>`.
+   Read `ralph/patterns.md` (Codebase Patterns). Do NOT `cat` the whole `prd.json` or
+   `progress.txt`; read a past progress entry only when a pattern points you at it.
+2. **Branch.** Be on the PRD `branchName` (`node -p "require('./ralph/prd.json').branchName"`).
+   If it is missing, stop and report it. Never recreate it from `master`: a branch is often cut
+   from an earlier ralph branch, and `master` lacks that work.
+3. **Pin BASE.** If `ralph/.interrupted` exists, a usage limit cut off the previous attempt at
+   this story: take `base=` from it as BASE, then delete the file. Otherwise BASE = `git rev-parse HEAD`.
+4. **Implement test-first.** Write the failing test, run it and watch it go RED, then write the
+   minimal code that turns it green. One vertical slice at a time. For a guard on behaviour that
+   already exists, temporarily break the production code, watch the test go red, and restore it.
+   Note the red run in progress.txt.
+5. **Checks** (from `backend/`, `-o` offline; the first build after a Boot version change must run online):
+   - `mvn -o -B -q test-compile` (the "Typecheck passes" criterion)
+   - `mvn -o -B test`. The total must not drop below the count in `ralph/patterns.md`.
+   - If `backend/pom.xml` changed: `node scripts/osv-scan.mjs` from the repo root must exit 0
+     (1 = CRITICAL or unrated advisory, 2 = could not look, which never counts as clean).
+   - If `scripts/` or `ralph/*.js` changed: `node --test scripts/osv-scan.test.mjs ralph/story.test.mjs`.
+6. **Review.** Run the `code-review` skill with BASE. Fix the real findings, then re-run the checks.
+7. **Commit.** Stage only the files you changed, by path (`git add <paths>`, never `-A` or `.`):
+   the user keeps untracked files in this tree. Message: `feat: <ID> - <title>`, passed through a
+   heredoc. The pre-commit hook (`.githooks/pre-commit`) re-runs the checks. Never `--no-verify`.
+8. **Gate.** Run the `committee-vote` skill with the same BASE.
+   - PASS: continue.
+   - FAIL: fix only the valid vetoes and commit `fix: <ID> - address committee`, then vote
+     again (at most two votes in total).
+   - Still FAIL: run `node ralph/story.js note <ID>` with the vetoes on stdin, log them in
+     progress.txt and end the iteration WITHOUT passing the story.
+9. **Pass.** `node ralph/story.js pass <ID>`, then append the progress entry below to `ralph/progress.txt`.
+   Add a line to `ralph/patterns.md` only for a general, reusable learning, and update its test
+   count. Commit both files (`chore: <ID> - progress`).
 
-## Progress Report Format
+## Progress entry (append, never rewrite)
 
-APPEND to progress.txt (never replace, always append):
 ```
-## [Date/Time] - [Story ID]
-- What was implemented
-- Files changed
-- **Learnings for future iterations:**
-  - Patterns discovered (e.g., "this codebase uses X for Y")
-  - Gotchas encountered (e.g., "don't forget to update Z when changing W")
-  - Useful context (e.g., "the evaluation panel is in component X")
+## <date time> - <ID>
+- What was implemented; files changed
+- RED: which test failed first and why
+- Checks: test count, osv-scan result if the pom changed
+- Learnings (only if not already in patterns.md)
 ---
 ```
 
-The learnings section is critical - it helps future iterations avoid repeating mistakes and understand the codebase better.
+## Repo rules
 
-## Consolidate Patterns
+The repo-root `CLAUDE.md` holds the load-bearing invariants ("Critical constraints"), each named
+with the test that guards it. When you add an invariant, add its guard test in the same commit
+and one line there. Do not paste reasoning into CLAUDE.md; that belongs in the test's javadoc.
 
-If you discover a **reusable pattern** that future iterations should know, add it to the `## Codebase Patterns` section at the TOP of progress.txt (create it if it doesn't exist). This section should consolidate the most important learnings:
+## Stop condition
 
-```
-## Codebase Patterns
-- Example: Use `sql<number>` template for aggregations
-- Example: Always use `IF NOT EXISTS` for migrations
-- Example: Export types from actions.ts for UI components
-```
-
-Only add patterns that are **general and reusable**, not story-specific details.
-
-## Update CLAUDE.md Files
-
-Before committing, check if any edited files have learnings worth preserving in nearby CLAUDE.md files:
-
-1. **Identify directories with edited files** - Look at which directories you modified
-2. **Check for existing CLAUDE.md** - Look for CLAUDE.md in those directories or parent directories
-3. **Add valuable learnings** - If you discovered something future developers/agents should know:
-   - API patterns or conventions specific to that module
-   - Gotchas or non-obvious requirements
-   - Dependencies between files
-   - Testing approaches for that area
-   - Configuration or environment requirements
-
-**Examples of good CLAUDE.md additions:**
-- "When modifying X, also update Y to keep them in sync"
-- "This module uses pattern Z for all API calls"
-- "Tests require the dev server running on PORT 3000"
-- "Field names must match the template exactly"
-
-**Do NOT add:**
-- Story-specific implementation details
-- Temporary debugging notes
-- Information already in progress.txt
-
-Only update CLAUDE.md if you have **genuinely reusable knowledge** that would help future work in that directory.
-
-## Quality Requirements
-
-- ALL commits must pass your project's quality checks (typecheck, lint, test)
-- Do NOT commit broken code
-- Keep changes focused and minimal
-- Follow existing code patterns
-
-## Browser Testing (If Available)
-
-For any story that changes UI, verify it works in the browser if you have browser testing tools configured (e.g., via MCP):
-
-1. Navigate to the relevant page
-2. Verify the UI changes work as expected
-3. Take a screenshot if helpful for the progress log
-
-If no browser tools are available, note in your progress report that manual browser verification is needed.
-
-## Stop Condition
-
-After completing a user story, check if ALL stories have `passes: true`.
-
-If ALL stories are complete and passing, reply with:
+When `node ralph/story.js next` prints `ALL STORIES PASS`, reply with:
 <promise>COMPLETE</promise>
-
-If there are still stories with `passes: false`, end your response normally (another iteration will pick up the next story).
-
-## Important
-
-- Work on ONE story per iteration
-- Commit frequently
-- Keep CI green
-- Read the Codebase Patterns section in progress.txt before starting
+Otherwise end normally; the next iteration picks up the next story.
