@@ -74,6 +74,8 @@ class ManagementPortTest {
         assertThat(scrape.getBody())
                 .as("every meter carries the track tag, so canary and stable can be compared")
                 .contains("track=\"stable\"")
+                .as("every meter carries the application tag that docs/observability.md queries on")
+                .contains("application=\"pmc-epmmformquerygui\"")
                 .contains("http_server_requests");
     }
 
