@@ -32,15 +32,12 @@ class PingControllerTest {
 
     private static final String PING = "/gui_epmmFormQuery/rs/gui/ping";
 
-    // Explicit track=stable, although it is the default: it gives this class
-    // its OWN cached context. spring-security-test's csrf() post-processor
-    // (CsrfConfigTest) permanently swaps the shared context's CsrfFilter
-    // repository for one backed by HttpSessionCsrfTokenRepository, so in the
-    // full suite the shared context mints a session on every request — a
-    // test-harness artifact that production never sees, and that would make
-    // the sessionless assertion below order-dependent.
+    // Default context on purpose (stable is the default track): this class
+    // shares the cached context with every other default-config test, so its
+    // sessionless assertion also proves no earlier test left that context
+    // minting sessions. CsrfConfigTest is @DirtiesContext for exactly that.
     @Nested
-    @SpringBootTest(properties = "app.canary.track=stable")
+    @SpringBootTest
     @AutoConfigureMockMvc
     @ActiveProfiles("test")
     class OnStable {

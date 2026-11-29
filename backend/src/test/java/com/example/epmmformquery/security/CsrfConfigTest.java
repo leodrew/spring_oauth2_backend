@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -13,9 +14,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+/**
+ * {@code @DirtiesContext}: spring-security-test's {@code csrf()} post-processor
+ * permanently swaps the CsrfFilter's token repository in the context it runs
+ * in for a session-backed one. Left in the shared cached context, every later
+ * test's anonymous request mints an HttpSession that production never would,
+ * and sessionless assertions elsewhere (PingControllerTest) fail or pass by
+ * test order. Throwing this context away keeps the swap contained.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@DirtiesContext
 class CsrfConfigTest {
 
     @Autowired MockMvc mockMvc;
