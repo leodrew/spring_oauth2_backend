@@ -88,6 +88,23 @@ class DockerfileInjectionPathTest {
                 .doesNotContain("grep \"${PROJECT_NAME}/${STATIC_DIR}/index.html\"");
     }
 
+    @Test
+    void thePostInjectionCheckComparesContentAtTheReadPath() throws IOException {
+        // The grep above only proves an index.html EXISTS at the read path, and
+        // a placeholder index.html is committed at exactly that path — so the
+        // grep passes on a broken injection. The byte-for-byte cmp against the
+        // frontend build output is the only form of the check that can fail;
+        // deleting it must fail this test, not just the next deploy.
+        String dockerfile = Files.readString(dockerfilePath(), StandardCharsets.UTF_8);
+        assertThat(dockerfile)
+                .as("the read path the cmp checks is built from APP_CLASSPATH_BASE")
+                .contains("READS=\"${BASE}/${APP_CLASSPATH_BASE}/index.html\"")
+                .as("the injected file is compared byte-for-byte with the build output")
+                .contains("cmp -s /tmp/spa/index.html \"${READS}\"")
+                .as("a mismatch fails the build")
+                .containsPattern("cmp -s /tmp/spa/index\\.html \"\\$\\{READS}\"\\s*\\\\?\\s*\\|\\|[\\s\\S]{0,400}?exit 1");
+    }
+
     // ---- Stage 3 (runtime) must match the track-a Deployments ----------------
     //
     // The image's defaults are what a `docker run` comparison, a local repro or
