@@ -1,0 +1,411 @@
+# Ralph Progress Log
+Started: Sat Sep 5 19:27:30 2026
+---
+
+## Codebase Patterns
+- **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
+- **Baseline test count is tracked.** It was 92 at branch creation. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 129.
+- **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
+- **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
+- **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
+- **Put new assertions in the test class's shared assert helpers, not only in the new tests.** Every pre-existing case then guards the new behaviour for free, and the RED phase shows the real blast radius.
+- **`ByteArrayResource.getURL()` throws** — anything keyed on a Resource's URL must fall back to `getDescription()`, and in tests every `ByteArrayResource` needs an explicit description because the default description is IDENTICAL across instances and will collide in any description-keyed map.
+- **Overriding `getInputStream()` needs `throws IOException`** when it delegates to `super` — `Resource.getInputStream()` declares it. This bites when writing counting/spying Resource wrappers.
+- **Two CLAUDE.md files govern this code**: the workspace-level `spring_oauth2_backend/CLAUDE.md` (architecture + "Critical constraints" — the load-bearing invariants) and `ralph/CLAUDE.md` (this agent loop). Load-bearing invariants belong in the workspace one's Critical constraints list.
+- **Existing `src/main` files are CRLF, files added on this branch are LF** (`core.autocrlf=true`, so the repo sees LF either way). Any script doing multi-line text replacement must normalize `
+` → `
+` before matching and restore it after, or every match misses. **`python` is NOT on PATH** here (Microsoft Store alias stub, exit 49) — use `perl` (5.38, via git-bash) with `<:raw`/`>:raw`, or `:encoding(UTF-8)` when the replacement text is non-ASCII.
+- **The Bash tool eats one level of backslash, even inside a quoted heredoc.** `<<'EOF'` with `a: \\s` lands in the file as `a: \s`, so a Java regex typed `"\\\\s+"` arrives as `"\\s+"` and fails to compile with `illegal escape character`. Probe it first with `printf %s 'a\\sb'`, then double every backslash — or better, pick a form that needs none: `Pattern.compile("^ARG +([A-Z_][A-Z0-9_]*)=([^ ]+) *$")`. Single backslashes (shell line continuations in a Dockerfile) pass through unharmed.
+- **The ralph harness does NOT commit for you** — the agent commits, including `ralph/prd.json` and `ralph/progress.txt`. `progress.txt` must stay UTF-8 without BOM.
+- **Commit with a Bash heredoc, not a PowerShell here-string.** `git commit -m @'...'@` run through the Bash tool silently commits a literal `@` as the subject line. Use `git commit -F - <<'EOF'`.
+- **`-Dtest=` takes COMMAS**, not `+`: `-Dtest=A,B,C`. The `+` form fails the build with "No tests matching pattern".
+- **`MockHttpServletResponse.getHeader("Set-Cookie")` returns only the FIRST Set-Cookie**, which in this app is `XSRF-TOKEN`. Any cookie assertion must use `getHeaders(SET_COOKIE)` and filter by name prefix, or it silently asserts against the CSRF cookie.
+- **Spring Security's default `Cache-Control` only applies when nothing else set it.** `CacheControlHeadersWriter` runs on response commit and skips when the header exists, so a controller/filter setting `no-store` wins outright and an exact-equality assertion is safe.
+- **`@GetMapping("${some.property}")` resolves placeholders** (`RequestMappingHandlerMapping` runs the embedded value resolver over patterns). Use it when a path must be identical in a mapping, a `SecurityConfig` matcher and a filter — one property beats three copies of a literal that can drift.
+
+---
+
+## 2026-09-05 19:31 - US-001
+Added `ContentHashEtagGenerator` (class + unit tests only, deliberately NOT wired).
+
+**What was implemented**
+- `ContentHashEtagGenerator implements Function<Resource, String>` returning the first 16 hex chars of the resource's SHA-256, unquoted (Spring's `ResourceHttpRequestHandler` adds the quotes the ETag grammar needs).
+- Memoized in a `ConcurrentHashMap` keyed on `getURL()`, falling back to `getDescription()` when that throws. `computeIfAbsent` gives at-most-once computation per key, which is what makes the "stream opened once" guarantee real rather than incidental.
+- Degrades to `null` (no validator) instead of throwing on an unreadable resource, logging a warning. This runs on 100% of static traffic, so a read failure must cost the response its ETag, not turn the asset into a 5xx.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/ContentHashEtagGenerator.java` (new)
+- `backend/src/test/java/com/example/epmmformquery/config/ContentHashEtagGeneratorTest.java` (new, 5 tests)
+- `ralph/prd.json` — US-001 `passes: true`
+- Preceded by a separate `chore:` baseline commit carrying the pre-existing uncommitted canary work onto this branch, so story commits stay focused.
+
+**Verification**
+- `mvn -B -o test-compile` — BUILD SUCCESS
+- `mvn -B -o test` — Tests run: 97, Failures: 0, Errors: 0 (was 92; +5 new, 0 regressions)
+- `git status` confirmed only the two new files are touched, i.e. genuinely zero behavior change as the story required.
+
+**Learnings for future iterations**
+- The branch `ralph/canary-static-assets` did not exist and the working tree had a large uncommitted canary feature on `master`. I branched from `master` and committed that baseline separately BEFORE starting the story — do not sweep unrelated pre-existing work into a `feat: US-xxx` commit.
+- The repo's default branch is `master`, not `main` (the PRD description says so explicitly; the generic Ralph instructions say "main" and are wrong here).
+- `src/test/java/com/example/epmmformquery/config/` did not exist and had to be created — main has a `config` package but test did not.
+- Two gotchas hit while writing the test doubles are now in Codebase Patterns above (ByteArrayResource URL/description, `throws IOException` on overrides).
+- **Next story (US-002) depends on this one**: it wires `.setEtagGenerator(new ContentHashEtagGenerator())` + `.setUseLastModified(false)` into `WebAppConfig.addResourceHandlers`. That story's regression test (far-future `If-Modified-Since` must return 200, not 304) MUST be written and seen to FAIL first — that failure IS the bug being fixed, and confirming it is the only proof the fix does anything.
+- Deferred deliberately: no CLAUDE.md update this iteration. The load-bearing invariant ("Cache-Control AND the ETag validator both come from WebAppConfig and nowhere else; do not re-enable Last-Modified") only becomes true when US-002 wires it, so it belongs in that commit, next to the code it constrains.
+---
+
+## 2026-09-05 19:36 - US-002
+Wired the content-hash ETag into the static resource handler and turned Last-Modified off.
+
+**What was implemented**
+- `WebAppConfig.addResourceHandlers` now chains `.setEtagGenerator(new ContentHashEtagGenerator())` and `.setUseLastModified(false)` onto the existing registration. `.setCacheControl(CacheControl.noCache())` is unchanged and stays the single source of cache headers.
+- `application.yml` deliberately untouched: `spring.web.resources.cache.use-last-modified` configures Boot's AUTO-registered handler, not this manually-registered one, so setting it would have looked like a fix and done nothing.
+- The two settings are one fix, not a setting plus a tidy-up: leaving Last-Modified on would still let a browser (or proxy) that prefers `If-Modified-Since` be answered by the build clock.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/WebAppConfig.java` — registration + javadoc
+- `backend/src/test/java/com/example/epmmformquery/config/StaticAssetCachingTest.java` (new, 7 tests)
+- `backend/src/test/resources/gui_epmmFormQuery/web/assets/test-asset.js` (new, test-only fixture)
+- `spring_oauth2_backend/CLAUDE.md` — Critical constraints: rewrote the cache-headers bullet and added the content-validation invariant
+- `ralph/prd.json` — US-002 `passes: true`
+
+**Verification (RED then GREEN, in that order)**
+- RED, before touching `WebAppConfig`: `Tests run: 7, Failures: 4`. The regression test failed with `Status expected:<200> but was:<304>` — that 304 IS the production bug, observed. The two `no-cache` tests and the non-matching-`If-None-Match` test passed already, correctly, since they describe behavior the change does not alter.
+- GREEN: `mvn -B -o test -Dtest=StaticAssetCachingTest` — Tests run: 7, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 104, Failures: 0, Errors: 0 (was 97; +7 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`src/main/resources/gui_epmmFormQuery/web/` contains ONLY `index.html`** — the real bundle is injected into the jar at Docker build time (US-007's story). Any test needing a non-index static asset must add its own fixture under `src/test/resources/gui_epmmFormQuery/web/...`; test-classes and classes are both on the surefire classpath at the same base, so the resolver finds it with no config change.
+- **`/gui_epmmFormQuery/web/**` requires authentication** — every MockMvc request for a static asset needs `.with(oauth2Login())` or it is a 302 to Keycloak, not a 200. `SecuritySmokeTest.protectedPageRedirectsToKeycloakAuthorization` is the existing proof of that.
+- **`MockHttpServletRequest.getDateHeader` accepts a `Number`**, so `.header(HttpHeaders.IF_MODIFIED_SINCE, someEpochMillisLong)` works and avoids fighting RFC-1123 formatting in tests.
+- Confirmed by `javap` against the actual jar before writing any code: `ResourceHandlerRegistration` in spring-webmvc 6.2.19 really does declare `setEtagGenerator(Function<Resource,String>)` and `setUseLastModified(boolean)`. Cheap way to kill an API-existence assumption early.
+- The `nonMatchingIfNoneMatch` / `Cache-Control` tests passing in the RED phase is expected and fine — a regression suite is allowed to contain tests that pin behavior the change must NOT alter. Only the regression test itself had to go red.
+- **CLAUDE.md timing**: the constraint deferred by US-001 was written in THIS commit, because the invariant it states ("validate on content, never on time") only became true here. Keep doing that — a constraint documented before the code enforces it is a lie for as long as the gap lasts.
+- Next story is US-003 (log canary evictions in `CanaryEvictionFilter`), which is untouched by this work.
+---
+
+## 2026-09-05 19:41 - US-003
+Made canary evictions visible in the logs.
+
+**What was implemented**
+- `CanaryEvictionFilter.doFilterInternal` now logs at INFO when an eviction actually happens:
+  `canary EVICT_TO_STABLE: redirecting to /gui_epmmFormQuery/web/ (user=..., cause=...)`.
+  The `canary {action}: redirecting to {path}` prefix is copied from `CanarySwitch` deliberately —
+  one `grep 'canary EVICT_TO_STABLE'` now finds the login-time AND the navigation-time exit.
+- `cause` is `master-switch-off` or `roster-removal`. Derived from `props.isEnabled()`, which is
+  exact rather than a guess: the decider checks the master switch first, so on the canary track a
+  disabled canary is always the switch and never the roster.
+- `shouldEvict(request)` became `evictionFor(request)` returning a private `Eviction(username, cause)`
+  record, or null to pass through. A boolean would have forced the log line to resolve the username a
+  second time, and a log line that recomputes what it reports can drift from the decision it describes.
+- Pass-through stays silent, with a comment saying why: this filter is on the path of every request
+  the canary pod serves.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryEvictionFilter.java`
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryEvictionFilterTest.java` (+3 tests, +log capture)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet on the shared log prefix
+- `ralph/prd.json` — US-003 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED: `Tests run: 14, Failures: 5` — every eviction case failed with
+  `[an eviction must log exactly one line] Expected size: 1 but was: 0`. The 6 pass-through cases
+  passed already, correctly: they assert the silence the change must preserve.
+- GREEN: `mvn -B -o test -Dtest=CanaryEvictionFilterTest` — Tests run: 14, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 107, Failures: 0, Errors: 0 (was 104; +3 new, 0 regressions).
+
+**Learnings for future iterations**
+- **Log-capture pattern (new to this repo — reuse it):** no test captured logs before. Attach a
+  logback `ListAppender<ILoggingEvent>` to the class logger in `@BeforeEach`, detach in `@AfterEach`.
+  Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`. Do
+  `setLevel(Level.INFO)` explicitly and `setLevel(null)` on teardown: surefire runs one JVM, so a
+  `@SpringBootTest` earlier in the run has already reconfigured logback, and inheriting whatever it
+  left behind would make the assertion depend on test order. Prefer this over `OutputCaptureExtension`
+  — it gives the event's `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is
+  directly assertable instead of being pattern-matched out of console text.
+- **Fold log assertions into the existing shared assert helpers, not just the new tests.** Putting
+  `hasSize(1)` in `assertEvicted` and `isEmpty()` in `assertPassedThrough` made all 11 pre-existing
+  cases guard the logging for free, and is what produced a 5-failure RED instead of a 1-failure one.
+- `TestingAuthenticationToken(username, ...)` has a String principal, so `CanaryUsernames.of` takes
+  its `auth.getName()` fallback path and returns the username as-is. Convenient for canary tests, but
+  it means those tests do NOT exercise the `preferred_username` claim extraction — `CanaryUsernamesTest`
+  is what covers that.
+- When a decision needs to be reported as well as acted on, return a small private record rather than
+  a boolean plus a re-derivation at the reporting site. Cheap, and it makes the log provably consistent
+  with the branch taken.
+- Next story is US-004 (self-service `/canary/leave` endpoint). Note from reading the code this
+  iteration: it must be added to `CanaryEvictionFilter`'s pass-through set, otherwise the filter's own
+  302 fires first and the endpoint's redirect never runs. `evictionFor` is now the single place where
+  that check belongs.
+---
+
+## 2026-09-05 19:47 - US-004
+Added the self-service canary escape hatch: `GET /gui_epmmFormQuery/canary/leave`.
+
+**What was implemented**
+- `CanaryLeaveController` (canary package, `@RestController`) returns 302 to `app.canary.entry-path`
+  with `Cache-Control: no-store` and the cookie expired via `CanaryCookies.clear()`. Idempotent —
+  it never checks whether the cookie is present, because being hit twice, or from stable, or from a
+  bookmark all have to be uneventful redirects rather than errors.
+- **One property, three call sites.** Added `app.canary.leave-path` (`${app.context-prefix}/canary/leave`)
+  to `CanaryProperties` + `application.yml`, and made all three consumers read it: the controller's
+  `@GetMapping("${app.canary.leave-path:...}")`, the permitAll list in `SecurityConfig`, and a new
+  pass-through in `CanaryEvictionFilter.evictionFor`. Every way those three could disagree fails
+  silently, which is exactly why they now cannot.
+- It logs the shared `canary EVICT_TO_STABLE: redirecting to {path} (user=…, cause=self-service)`
+  line. US-003 made the other two exits greppable; adding a third silent one would have re-opened
+  the same hole. `cause=self-service` is the most interesting of the three to an on-call engineer —
+  it means the user acted, so something was worth fleeing.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryLeaveController.java` (new)
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryProperties.java` — `leavePath`
+- `backend/src/main/java/com/example/epmmformquery/canary/CanaryEvictionFilter.java` — pass-through
+- `backend/src/main/java/com/example/epmmformquery/config/SecurityConfig.java` — permitAll entry
+- `backend/src/main/resources/application.yml` — `app.canary.leave-path`
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryLeaveControllerTest.java` (new, 6 tests)
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryEvictionFilterTest.java` (+1 test)
+- `backend/src/test/java/com/example/epmmformquery/canary/CanaryPropertiesBindingTest.java` (+1 assertion)
+- `spring_oauth2_backend/CLAUDE.md` — "three exits" rewrite + new escape-hatch constraint bullet
+- `ralph/prd.json` — US-004 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED: `Tests run: 6, Failures: 6`. 404 on the endpoint, and the unauthenticated case redirected to
+  `/gui_epmmFormQuery/oauth2/authorization/keycloak` — the precise failure the permitAll entry fixes.
+- GREEN: `mvn -B -o test -Dtest=CanaryLeaveControllerTest,CanaryEvictionFilterTest,CanaryPropertiesBindingTest`
+  — Tests run: 25, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 114, Failures: 0, Errors: 0 (was 107; +7 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`MockHttpServletResponse.getHeader("Set-Cookie")` returns only the FIRST Set-Cookie**, and on
+  this app that is `XSRF-TOKEN` — the RED run asserted against the CSRF cookie without noticing.
+  Use `getHeaders(SET_COOKIE)` and filter by name prefix. Any future cookie assertion here needs the
+  same treatment.
+- **Spring Security's default `Cache-Control: no-cache, no-store, max-age=0, must-revalidate` only
+  applies when nothing else set the header.** `CacheControlHeadersWriter` runs on response commit and
+  skips if the header exists, so a controller setting `no-store` wins and `isEqualTo("no-store")` is
+  a safe assertion. The RED run showed Security's value precisely because no controller existed yet.
+- **`@GetMapping("${property}")` resolves placeholders** — `RequestMappingHandlerMapping` runs the
+  embedded value resolver over patterns. That is what let one property drive the mapping, the
+  permitAll matcher and the filter pass-through instead of three copies of the same literal.
+- **`-Dtest=` takes commas, not `+`.** `-Dtest=A+B+C` fails with "No tests matching pattern".
+- `CanaryUsernames.of(null)` is null-safe, which matters for permitAll endpoints: on such a path the
+  injected `Authentication` is an `AnonymousAuthenticationToken` (so the log reads
+  `user=anonymousUser`), and it is genuinely null in filters that run before
+  `AnonymousAuthenticationFilter`.
+- `CanaryPropertiesBindingTest` binds the REAL `application.yml`, so it is the right place to pin any
+  new `${app.context-prefix}`-derived path — a typo in one of those placeholders never fails startup.
+- Next story is US-005 (replace `WebAppConfig`'s hardcoded `EXT` set with a "last segment contains a
+  dot" rule). Note from this iteration: `hasExt()` is called in two places in the resolver (the
+  path-stripping branch and the no-slash branch), so both change together.
+---
+
+## 2026-09-05 19:56 - US-005
+Replaced the SPA fallback's extension allow-list with a dot rule.
+
+**What was implemented**
+- `WebAppConfig.hasExt()` (a `Set` of 17 known extensions) became `looksLikeFile(path)`: the LAST
+  path segment contains a dot -> file request, so a miss is a 404; no dot -> client-side route, so
+  it gets index.html. The `EXT` set and the now-unused `java.util.Set` import are gone.
+- The allow-list was wrong in the direction that hides itself. Anything not in the set was declared
+  a route and answered with index.html at **200** — a missing `main.dart.js.map`, `.bin` or
+  `.webmanifest` came back as a page of HTML with a success status, which nothing (browser, CDN,
+  health check) reports as broken. One BFF must serve React and dart2js identically, and it cannot
+  do that from a list of the extensions somebody happened to know about.
+- The two former `hasExt()` call sites collapsed into ONE branch: `if (looksLikeFile(path)) { if
+  (path.contains("/")) { …strip… } return null; }`. Previously the predicate was evaluated twice in
+  sequence and the "genuine 404" return was duplicated; now the path-stripping fallback and the
+  no-slash 404 cannot disagree about what counts as a file.
+- Documented the rule's known cost in the javadoc rather than hiding it: a route whose last segment
+  has a dot (`/web/users/jane.doe`) now 404s. That failure is loud and shows on first use; the
+  allow-list's failure was a blank page carrying a 200.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/WebAppConfig.java`
+- `backend/src/test/java/com/example/epmmformquery/config/SpaFallbackTest.java` (new, 8 tests)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet ("decides on a dot, not on an
+  extension allow-list")
+- `ralph/prd.json` — US-005 `passes: true`
+
+**Verification (RED then GREEN)**
+- RED, before touching `WebAppConfig`: `Tests run: 8, Failures: 3` — `missingDartSourceMapIs404`,
+  `missingBinIs404`, `missingWebmanifestIs404` all `Status expected:<404> but was:<200>`.
+- `missingJsIs404` passed in the RED phase, correctly: "js" was in the allow-list. That split is
+  the evidence — the old rule was right only about the extensions it had been told about.
+- GREEN: `mvn -B -o test -Dtest=SpaFallbackTest,StaticAssetCachingTest` — Tests run: 15, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 122, Failures: 0, Errors: 0 (was 114; +8 new, 0 regressions).
+
+**Learnings for future iterations**
+- **Existing `src/main` files are CRLF; files added by this branch are LF.** `core.autocrlf=true`
+  normalizes on commit so it does not reach the repo, but a patch script that matches multi-line
+  text MUST normalize `\r\n` -> `\n` before matching and restore it after, or every `index()` misses.
+  Writing perl with `<:raw>`/`>:raw` (or `:encoding(UTF-8)` when the replacement text has non-ASCII)
+  is the reliable shape.
+- **`python` is not on PATH in this environment** (it hits the Microsoft Store alias stub and exits
+  49). `perl` 5.38 is available via git-bash and is the tool to reach for when a heredoc-and-sed edit
+  is too fiddly.
+- **Match the file's own punctuation.** These files use em dashes in comments; a new javadoc written
+  with `--` reads as foreign. Cheap to normalize at the end with a UTF-8-aware pass.
+- A test asserting a 404 must also prove the negative case is reachable — `missingNestedFileIs404`
+  covers the path-stripping branch failing to find anything, which is the one route by which a
+  "missing file" could still have fallen through to index.html.
+- Next story is US-006 (log at ERROR on startup when index.html is absent under
+  `app.frontend.resource-location`, without failing startup). Note from this iteration:
+  `src/main/resources/gui_epmmFormQuery/web/index.html` DOES exist as a placeholder, so the
+  "present" case is the default and the "missing" case has to be produced by pointing
+  `app.frontend.resource-location`/`classpath-base` somewhere empty in a test-only property override.
+---
+
+## 2026-09-05 20:02 - US-006
+Added a startup check that says loudly when the SPA bundle is not in the image.
+
+**What was implemented**
+- `FrontendBundleCheck` (config package, `@Component`) resolves `index.html` on
+  `ApplicationReadyEvent`. Missing -> ONE line at ERROR naming BOTH
+  `app.frontend.resource-location` and `app.frontend.classpath-base`; present -> one INFO
+  confirming where it resolved.
+- Both property values are in the message because the fix is always making those two agree with
+  wherever the image actually put the files. An error that named only one of them would send
+  whoever reads it looking in the wrong half.
+- **The lookup mirrors `WebAppConfig`'s resolver exactly** — `resource-location` first, then the
+  `classpath-base` fallback. A check that disagreed with the handler it describes is worse than no
+  check: it either cries wolf on a working app or stays quiet on a broken one. `theClasspathBase
+  FallbackCountsAsPresent` is the test that pins that.
+- **Logs and continues, deliberately**, and the javadoc says why rather than leaving it looking
+  like a missing `throw`: failing startup turns a broken frontend into a CrashLoopBackOff that also
+  kills the working API, and on the canary track it strands cookie holders on a 503 — the same
+  reason a canary is wound down with the master switch and never with `replicas: 0`.
+- A malformed location produces the same ERROR as an absent file, not an exception: the probe is
+  wrapped and returns null. This runs on a startup path that has to stay boring.
+
+**Files changed**
+- `backend/src/main/java/com/example/epmmformquery/config/FrontendBundleCheck.java` (new)
+- `backend/src/test/java/com/example/epmmformquery/config/FrontendBundlePresenceTest.java` (new, 5 tests)
+- `spring_oauth2_backend/CLAUDE.md` — new Critical constraints bullet ("must log rather than fail")
+- `ralph/prd.json` — US-006 `passes: true`, **plus a JSON syntax fix** (see learnings)
+
+**Verification (RED then GREEN)**
+- RED: `mvn -B -o test -Dtest=FrontendBundlePresenceTest` — compilation failure,
+  `cannot find symbol: class FrontendBundleCheck` at 4 sites. For a brand-new class that IS the
+  first failure; there was no prior behaviour that could fail at runtime. Called out honestly here
+  rather than dressed up as a behavioural red.
+- GREEN: Tests run: 5, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 127, Failures: 0, Errors: 0 (was 122; +5 new, 0 regressions).
+
+**Learnings for future iterations**
+- **`ralph/prd.json` at HEAD was NOT valid JSON.** US-005's `notes` (written last iteration)
+  contained unescaped quotes — `because "js" was listed` — which terminates the JSON string early.
+  Fixed to `\"js\"` in this commit. **Validate the file after every edit**, there is no
+  node/python here but perl has JSON::PP:
+  `perl -MJSON::PP -0777 -e 'JSON::PP->new->decode(<>)' prd.json`. A story note is free-form prose
+  and is exactly where a stray quote gets typed.
+- **A startup hook needs a test that it is actually invoked.** A check nobody calls passes every
+  unit test of its logic and still never runs in production. `theCheckRunsOnApplicationStartup`
+  publishes a real event into the test context:
+  `ctx.publishEvent(new ApplicationReadyEvent(new SpringApplication(), new String[0], ctx, Duration.ZERO))`
+  and asserts the INFO line appears. That covers bean registration AND the `@EventListener`
+  annotation in one go. (Autowire `ApplicationContext` and cast — `ConfigurableApplicationContext`
+  as an injection point is resolvable but not obviously so; the cast is guaranteed and shorter.)
+- **`@SpringBootTest` context caching is keyed on the whole annotation set.** This class carries
+  `@AutoConfigureMockMvc` although it never touches MockMvc, purely so it shares the cached context
+  with `SpaFallbackTest` / `StaticAssetCachingTest` instead of paying for a second refresh. There is
+  a comment on the annotation saying so — without it, it looks like a copy-paste leftover to delete.
+- **A leading `@` on a javadoc continuation line is parsed as a block tag.** Writing
+  "ApplicationReadyEvent rather than\n * @PostConstruct" makes `@PostConstruct` an unknown tag.
+  Reword to "a post-construct hook".
+- **perl in-place edits on a UTF-8 file must use `<:raw` for BOTH the file and any replacement text
+  read from another file.** Reading the replacement with `<:encoding(UTF-8)` while the target is
+  slurped raw mixes decoded chars with bytes; perl then utf8-encodes the whole string on output and
+  **double-encodes every pre-existing em dash in the file**. It shows as "Wide character in print"
+  and a diff of 34 insertions / 32 deletions for a one-line change. `git checkout --` the file and
+  redo with `<:raw` on both sides. Always check `git diff --numstat` after a scripted edit — the
+  line count is what exposes it.
+- Next story is US-007, the last one: extract the Dockerfile from section 14 of
+  `pmc-epmmformquerygui-COMPLETE.md`, set `STATIC_DIR` to `gui_epmmFormQuery/web` (the doc carries
+  `dist`, which would 404 the whole SPA), fix the verification step to grep the path the app really
+  reads, and update the Commands section of the workspace `CLAUDE.md`. No application code changes
+  expected — the ERROR line added by THIS story is exactly what a wrong `STATIC_DIR` would trip.
+---
+
+## 2026-09-05 20:05 - US-007
+Extracted the Dockerfile and pointed the SPA injection at the path the application reads.
+
+**What was implemented**
+- `Dockerfile` at the repo root, extracted from §14 of `pmc-epmmformquerygui-COMPLETE.md`, with the
+  three-stage shape unchanged (node build → jar surgery on a JDK → JRE runtime).
+- **`STATIC_DIR` `dist` → `web`.** The destination is `${PROJECT_NAME}/${STATIC_DIR}`, so the doc's
+  value put the bundle at `gui_epmmFormQuery/dist` while the application only ever reads
+  `app.frontend.classpath-base` = `gui_epmmFormQuery/web`. That is not a near miss — it 404s every
+  page of the SPA while the jar builds, the container starts and `/actuator/health` stays UP.
+- **The verification step now names the read path, not the variables it just injected with.** New
+  `ARG APP_CLASSPATH_BASE=gui_epmmFormQuery/web`, copied verbatim from application.yml, and the
+  post-repackage `jar -tf | grep` uses it. Grepping `${PROJECT_NAME}/${STATIC_DIR}` asked only
+  "did `cp` work?", which is true in exactly the case worth catching.
+- **Presence alone still could not fail, so the build compares content.** `src/main/resources/
+  gui_epmmFormQuery/web/index.html` is a COMMITTED placeholder, so the app's read path always holds
+  an `index.html` — including when the bundle landed somewhere else entirely. The RUN now does
+  `cmp -s /tmp/spa/index.html "${BASE}/${APP_CLASSPATH_BASE}/index.html"` with a failure message
+  naming both halves of the mismatch. This was not in the acceptance criteria; without it the
+  "fixed" verification would have been decorative.
+- Comments tie `STATIC_DIR` to `app.frontend.classpath-base` at the ARG, in the header block and in
+  the RUN, per the story.
+- Header records the prerequisite the doc left implicit: stage 1 builds from `frontend/`, which does
+  not exist in this repo, so the first `COPY` fails until the SPA source is placed in the context.
+- `ENV SPRING_CONFIG_LOCATION` carried over unchanged with a comment noting it REPLACES rather than
+  merges the classpath application.yml (`SPRING_CONFIG_ADDITIONAL_LOCATION` is the merging form).
+  Deliberately not changed: that is deployment behaviour, not this story's scope.
+
+**Files changed**
+- `Dockerfile` (new, repo root)
+- `backend/src/test/java/com/example/epmmformquery/config/DockerfileInjectionPathTest.java` (new, 2 tests)
+- `CLAUDE.md` — Commands section (no longer says "not extracted yet"; records the `frontend/`
+  prerequisite and the STATIC_DIR ↔ classpath-base rule) and the `FrontendBundleCheck` constraint
+  bullet (now points at where the destination is actually set, and at its test)
+- `ralph/prd.json` — US-007 `passes: true`
+
+**Verification (RED then GREEN)**
+- The story asked for a comment tying the two values together. A comment cannot fail, and this is
+  the exact class of silent two-file disagreement the rest of this branch has been hardening, so it
+  got a test as well: `DockerfileInjectionPathTest` parses the Dockerfile's ARGs and compares
+  `PROJECT_NAME/STATIC_DIR` against the resolved `app.frontend.classpath-base` from the Spring
+  Environment (not from re-parsing the yaml — the comparison has to be against the value the app
+  actually sees).
+- RED, with the Dockerfile temporarily reverted to the doc's values: `Tests run: 2, Failures: 2` —
+  `expected: "gui_epmmFormQuery/web" but was: "gui_epmmFormQuery/dist"`, and the grep assertion
+  failing on the self-referential form. That is the §14 bug, observed.
+- GREEN: `mvn -B -o test -Dtest=DockerfileInjectionPathTest` — Tests run: 2, Failures: 0.
+- `mvn -B -o test-compile` — BUILD SUCCESS.
+- `mvn -B -o test` — Tests run: 129, Failures: 0, Errors: 0 (was 127; +2 new, 0 regressions).
+- **The image build itself was NOT executed: docker is not installed in this environment.** The
+  jar-surgery `RUN` block was extracted and syntax-checked with `sh -n` (OK), and stage 1 could not
+  run here regardless because `frontend/` is absent. First real `docker build` is unverified.
+
+**Learnings for future iterations**
+- **A verification step written in terms of the thing it is verifying is not a verification step.**
+  Both defects in the §14 Dockerfile were that shape: the grep used the same two variables the `cp`
+  had used, so it could only fail if `cp` itself failed. The fix is to express the check in the
+  OTHER system's vocabulary — here, the application's property value carried in as its own ARG.
+- **Check what is already at the destination before trusting a presence check.** The committed
+  placeholder `index.html` makes `test -f`/`grep` on the read path permanently true. Presence checks
+  are worth almost nothing wherever a fixture, default or placeholder already occupies the path.
+- **The Bash tool eats one level of backslash even in a quoted heredoc** — cost a compile failure
+  (`illegal escape character`) on a Java `Pattern.compile("\s+")`. Now in Codebase Patterns with
+  the probe command and the doubling rule.
+- **A test can reach outside the Maven module.** Surefire's working directory is `backend/`, so the
+  repo-root Dockerfile is `Path.of("..", "Dockerfile")`; the helper checks `./` too and treats
+  absence as a failure, not a skip, since an unextracted Dockerfile is precisely the state this
+  story removed.
+- Reusing `@SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")` verbatim (even though this
+  class never touches MockMvc) shares the cached context with `SpaFallbackTest` and
+  `StaticAssetCachingTest` — same trick as `FrontendBundlePresenceTest`, and it needs the comment
+  saying so or the annotation looks like a leftover.
+- **This is the last story in the PRD; all seven now pass.** What is still unverified for anyone
+  picking this up: the Dockerfile has never been built. Before shipping, put the SPA source at
+  `./frontend`, run `mvn -B clean package -DskipTests` in `backend/`, then `docker build .` and
+  confirm the `cmp` guard passes and `FrontendBundleCheck` logs the INFO line — not the ERROR — on
+  first container start.
+---
