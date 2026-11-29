@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -83,6 +86,68 @@ class DockerfileInjectionPathTest {
                         + "destination variables it is supposed to be checking")
                 .contains("grep \"${APP_CLASSPATH_BASE}/index.html\"")
                 .doesNotContain("grep \"${PROJECT_NAME}/${STATIC_DIR}/index.html\"");
+    }
+
+    // ---- Stage 3 (runtime) must match the track-a Deployments ----------------
+    //
+    // The image's defaults are what a `docker run` comparison, a local repro or
+    // a future manifest that forgets a field inherits. Each one below used to
+    // disagree with the Deployments in a way that only shows up off-cluster.
+
+    @Test
+    void theRuntimeStageDoesNotBakeInASpringConfigLocation() throws IOException {
+        // The image used to set SPRING_CONFIG_LOCATION=file:/config/application.yaml
+        // while the Deployments point it at a different path. Replace semantics
+        // mean an image run without the Deployment's env then looks for a file
+        // that is never mounted. The Deployment owns this variable alone.
+        assertThat(runtimeStage())
+                .as("stage 3 must not set SPRING_CONFIG_LOCATION; the Deployment supplies it")
+                .noneMatch(line -> line.matches("^ENV +SPRING_CONFIG_LOCATION\\b.*"));
+    }
+
+    @Test
+    void theRuntimeUserIsTheUidTheDeploymentsRunAs() throws IOException {
+        // runAsUser/fsGroup are 1000 in both track-a Deployments. An image USER
+        // that differs means `docker run` exercises a different UID (and so
+        // different file permissions) from the pod.
+        String lastUser = null;
+        for (String line : runtimeStage()) {
+            if (line.startsWith("USER ")) {
+                lastUser = line.substring("USER ".length()).trim();
+            }
+        }
+        assertThat(lastUser)
+                .as("the last USER in stage 3 must match runAsUser/fsGroup 1000")
+                .isIn("1000", "1000:1000");
+    }
+
+    @Test
+    void theRuntimeStageExposesExactlyTheAppAndManagementPorts() throws IOException {
+        List<String> exposed = new ArrayList<>();
+        for (String line : runtimeStage()) {
+            if (line.startsWith("EXPOSE ")) {
+                exposed.addAll(Arrays.asList(
+                        line.substring("EXPOSE ".length()).trim().split(" +")));
+            }
+        }
+        assertThat(exposed)
+                .as("8080 = application, 8081 = management (Prometheus); nothing else listens")
+                .containsExactlyInAnyOrder("8080", "8081");
+    }
+
+    /** Trimmed, non-comment lines after the last FROM, i.e. the runtime stage. */
+    private List<String> runtimeStage() throws IOException {
+        List<String> stage = new ArrayList<>();
+        for (String raw : Files.readAllLines(dockerfilePath(), StandardCharsets.UTF_8)) {
+            String line = raw.trim();
+            if (line.startsWith("FROM ")) {
+                stage.clear();
+            } else if (!line.isEmpty() && !line.startsWith("#")) {
+                stage.add(line);
+            }
+        }
+        assertThat(stage).as("Dockerfile has a runtime stage").isNotEmpty();
+        return stage;
     }
 
     private Map<String, String> dockerfileArgs() throws IOException {

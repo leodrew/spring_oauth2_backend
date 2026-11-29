@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 140.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 143.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -138,4 +138,17 @@ Started: Sun Nov 29 13:58:00 2026
 - **Learnings for future iterations:**
   - In `LoginSuccessHandlerCanaryTest` the OIDC `sub` is `6f1e6b2c-...` and preferred_username is the arg to `authAs()` — assert the sub is absent from a log line to prove `getName()` wasn't used.
   - AssertJ `singleElement().asString()` gives a fluent string assert on the one list element — compact "exactly one line, shaped like X" check.
+---
+
+## 2026-11-29 - US-005
+- Repo-root `Dockerfile` stage 3: removed `ENV SPRING_CONFIG_LOCATION=file:/config/application.yaml` (NOTE rewritten: the Deployment supplies it, replace semantics, mounted file must be complete — dev/k8s CANARY-COMPLETE App. C); `RUN useradd -r -u 1001 appuser` + `USER 1001` -> `USER 1000:1000` with a comment on why not `useradd -u 1000` (Ubuntu noble base already has UID 1000 `ubuntu`); `EXPOSE 8080 8124` -> `EXPOSE 8080 8081`. Stages 1/2 and ARG PROJECT_NAME/STATIC_DIR/APP_CLASSPATH_BASE untouched.
+- `DockerfileInjectionPathTest`: + 3 tests over the runtime stage (lines after the LAST `FROM`, comments dropped): no `ENV SPRING_CONFIG_LOCATION`; last `USER` is `1000` or `1000:1000`; `EXPOSE` lists exactly 8080 and 8081. Existing 2 injection-path tests unchanged and green.
+- RED observed first: the 3 new tests failed against the old Dockerfile. GREEN: 143/143 (`mvn -B -o test`).
+- **docker build NOT run: docker is not installed in this environment** (`docker: command not found`). The image change is verified only by the text-level tests; a real `docker build` (needs ./frontend too) is still owed.
+- Workspace `CLAUDE.md` Commands: the Dockerfile line now records the runtime-stage invariants.
+- Files: `Dockerfile`, `backend/src/test/java/.../config/DockerfileInjectionPathTest.java`, `CLAUDE.md`, `ralph/prd.json`, `ralph/progress.txt`.
+- **Learnings for future iterations:**
+  - The track-a manifests live OUTSIDE this git repo (`dev/k8s/canary-manual/track-a/release/`). Their Chinese comments (20-deployment-stable.yaml ~L108-121, 21-deployment-canary.yaml ~L88) still cite "image Dockerfile:120 ENV SPRING_CONFIG_LOCATION" — now stale; left untouched here, update them in the k8s repo.
+  - US-009 must actually make the management port 8081 (EXPOSE already says so); the Deployments currently declare only containerPort 8080.
+  - To parse one Dockerfile stage in a test: reset the line buffer on every `FROM`, so what remains is the last (runtime) stage.
 ---

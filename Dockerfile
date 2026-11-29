@@ -112,15 +112,23 @@ FROM eclipse-temurin:17-jre
 WORKDIR /app
 COPY --from=assembler /userapp/EPMM-snapshot.jar app.jar
 
-# NOTE: SPRING_CONFIG_LOCATION *replaces* the classpath application.yml rather
-# than merging with it, so the mounted file has to be complete. If a ConfigMap
-# is ever meant to override only a few keys, this must become
-# SPRING_CONFIG_ADDITIONAL_LOCATION — carried over from §14 unchanged because
-# changing it changes deployment behaviour, which is not this file's job.
-ENV SPRING_CONFIG_LOCATION=file:/config/application.yaml
+# NOTE: this image deliberately sets NO SPRING_CONFIG_LOCATION. The Deployment
+# supplies it (track-a: file:/app/config/application.yml, mounted from the
+# ConfigMap). It has *replace* semantics, not merge: the classpath
+# application.yml is ignored entirely, so the mounted file must be complete —
+# every key the app needs, not just the overrides (dev/k8s CANARY-COMPLETE
+# App. C). An image default here used to point at a different path
+# (/config/application.yaml) than the Deployments, so a bare `docker run`
+# silently disagreed with the pod. Without it, `docker run` falls back to the
+# jar's own application.yml, which is the honest default.
 
-RUN useradd -r -u 1001 appuser
-USER 1001
+# UID/GID 1000 to match the Deployments' runAsUser/fsGroup 1000, so files and
+# mounts behave the same under `docker run` as in the pod. Do NOT
+# `useradd -u 1000`: eclipse-temurin:17-jre is Ubuntu (noble), which already
+# ships UID 1000 (user `ubuntu`), and useradd fails the build on a taken UID.
+# A numeric USER needs no passwd entry anyway.
+USER 1000:1000
 
-EXPOSE 8080 8124
+# 8080 = application, 8081 = management port (actuator/Prometheus, US-009).
+EXPOSE 8080 8081
 ENTRYPOINT ["java", "-jar", "app.jar"]
