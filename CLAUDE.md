@@ -29,7 +29,7 @@ Spring Boot app that hosts a React SPA under `/gui_epmmFormQuery/web/`, authenti
 
 **Deliberate design choice:** `server.servlet.context-path` is NOT set. Every URL carries the `/gui_epmmFormQuery` prefix explicitly, built from `app.context-prefix`. That is why `oauth2Login` sets explicit `authorizationEndpoint.baseUri` and `redirectionEndpoint.baseUri`. Do not "simplify" by introducing a context-path.
 
-**Equally load-bearing:** `server.forward-headers-strategy: framework` in `application.yml`. TLS terminates upstream in the Istio mesh, so without it Tomcat sees plain HTTP — `{baseUrl}` in the redirect-uri resolves to `http://…` (exact-match failure at Keycloak), `isSecure()` is false, and HSTS is never emitted. Do not remove it (review finding F3a).
+**Equally load-bearing:** `server.forward-headers-strategy: framework` in `application.yml`. TLS terminates upstream in the Istio mesh, so without it Tomcat sees plain HTTP — `{baseUrl}` in the redirect-uri resolves to `http://…` (exact-match failure at Keycloak), `isSecure()` is false, and HSTS is never emitted. Do not remove it (review finding F3a). Boot 4.2 deprecates the key (removal in 4.4) for `server.request.header.forwarded.strategy`, and the two are **mutually exclusive** (both set = startup failure). Rename it in `application.yml` and every dev/k8s ConfigMap in one change (PRD K-10), never one side alone.
 
 **Three token-refresh layers share one `OAuth2AuthorizedClientManager`** (config in `TokenRefreshConfig`):
 1. Proactive — `TokenRefreshFilter` on each authenticated request
