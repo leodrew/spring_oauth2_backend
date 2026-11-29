@@ -172,3 +172,15 @@ Started: Sun Nov 29 13:58:00 2026
 - **Learnings for future iterations:**
   - To test a `@ConfigurationProperties` Java default that application.yml overrides, bind with `new Binder(new MapConfigurationPropertySource(map)).bind(prefix, X.class).get()` inside the existing test class — no extra Spring context needed. Assert one key from the map too, so the test proves the source was actually bound.
 ---
+
+## 2026-11-29 - US-008
+- `docs/istio-stickiness.md` rewritten to match what is deployed: `consistentHash.httpCookie { name: epmm-affinity, ttl: 28800s }`, citing dev/k8s `canary-manual/track-a/base/02-destinationrule.yaml`. Removed the "Current state: useSourceIp (fragile)" section and the `ttl: 0s` recommendation. Added Rule 1 (ttl >= `server.servlet.session.timeout` 8h, enforced by dev/k8s `scripts/validate.sh` [13]; residual risk: ttl is not extended by activity) and Rule 2 (affinity and session cookie never share a name; when deployed the session cookie is never `epmm-affinity` or `JSESSIONID`, prod name `__Host-JSESSIONID`; local plain-HTTP `JSESSIONID` override is outside the mesh). Also covers the canary-subset block that must reuse the same name and ttl.
+- `docs/auth-workflow.md` §4 and `docs/oauth2-migration-intro.md` §6 kept their useSourceIp-vs-httpCookie comparisons, but now call useSourceIp the previous/replaced setting (舊設定) and show the deployed `ttl: 28800s` instead of `ttl: 0s`. The intro's wire example now shows `Max-Age=28800`, step 4 explains why the ttl must be >= 8h, and the YAML uses the real DR/Service names (`-dr` / `-svc`).
+- Workspace `CLAUDE.md` Istio bullet: deployed policy + the two silent-logout rules.
+- `grep -rn useSourceIp docs/ CLAUDE.md`: no live doc calls it the current state. The only remaining "Current state: useSourceIp" text is in the dated historical records `docs/superpowers/plans/2026-07-04-*.md` / `specs/2026-07-04-*.md`. Those were left untouched on purpose because they record what was true on 2026-07-04.
+- Typecheck (`mvn -B -o test-compile`) passes. No Java changed, so the test count stays at 146.
+- Files: docs/istio-stickiness.md, docs/auth-workflow.md, docs/oauth2-migration-intro.md, CLAUDE.md, ralph/prd.json, ralph/progress.txt.
+- **Learnings for future iterations:**
+  - `perl -CSD -0pi -e 's/<Chinese literal>/.../'` silently matches nothing: without `use utf8` the pattern stays bytes while the input is decoded as characters. Use the Edit tool for non-ASCII replacements, or add `use utf8;`.
+  - The dev/k8s repo sits next to this one (`../../k8s` from ralph/, i.e. `dev/k8s`), and its `validate.sh` checks are numbered `[N]`. Cite them by number, the way the k8s comments do.
+---

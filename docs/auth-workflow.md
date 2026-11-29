@@ -558,7 +558,7 @@ Three pieces of auth state live **in memory, per pod**:
 
 With more than one replica, correctness depends entirely on the mesh sending each user to the *same pod every time*. That is the job of the app's `DestinationRule` → `trafficPolicy.loadBalancer.consistentHash`. Remove or weaken it (e.g. `simple: ROUND_ROBIN`) and rows (a)–(f) of §3 degrade into row (g): no login form, just intermittent 401s and broken API calls that look like random flakiness.
 
-### `useSourceIp` — the current setting, and why it is fragile
+### `useSourceIp` — the previous setting, and why it was replaced
 
 `consistentHash.useSourceIp: true` hashes whatever source IP the app's sidecar sees. Three real-world failure modes:
 
@@ -570,7 +570,9 @@ With more than one replica, correctness depends entirely on the mesh sending eac
 
 The nasty property: it works perfectly in a one-replica dev environment and fails probabilistically in production.
 
-### `httpCookie` — the recommended setting
+### `httpCookie` — the deployed setting
+
+As deployed in `dev/k8s/canary-manual/track-a/base/02-destinationrule.yaml`:
 
 ```yaml
 trafficPolicy:
@@ -578,10 +580,10 @@ trafficPolicy:
     consistentHash:
       httpCookie:
         name: epmm-affinity
-        ttl: 0s        # session cookie, issued by Envoy automatically
+        ttl: 28800s    # 8h, must be >= server.servlet.session.timeout
 ```
 
-Envoy issues the `epmm-affinity` cookie itself on the first response and hashes on it thereafter. The affinity identity is now *the browser*, not the network path — immune to gateway hops, NAT, and IP changes. `ttl: 0s` makes it a session cookie: closing the browser drops the pin, and the next visit simply gets pinned to a (possibly different) pod and silently re-auths (§3 row c/f behavior at worst).
+Envoy issues the `epmm-affinity` cookie itself on the first response and hashes on it thereafter. The affinity identity is now *the browser*, not the network path — immune to gateway hops, NAT, and IP changes. The `ttl` must be at least the 8h servlet session timeout: if the affinity cookie expires first, the user is re-hashed onto a pod without their live session and is silently logged out (`dev/k8s/scripts/validate.sh` check [13] enforces this). The affinity cookie name must never equal the session cookie name (`__Host-JSESSIONID`, or Spring's fallback `JSESSIONID`). The full rules are in `docs/istio-stickiness.md`.
 
 Note this is a *fourth* cookie next to the three in §0 — issued and consumed by Envoy, invisible to Spring.
 
@@ -669,7 +671,7 @@ Small honesty notes from tracing the current source; none affects the flows abov
 | SPA user-info endpoint | Does not exist yet: `UserInfoService`/`UserInfo` are consumed server-side only (`DownstreamApiClient`, `ThirdPartyApiClient`). The javadoc's `@GetMapping("/rs/some-endpoint")` is illustrative |
 | `UserInfo` javadoc | References `UserInfoService.fetchFreshFromUserInfoEndpoint()`, which does not exist |
 | `ea_login_hint` SameSite | ~~Not set explicitly~~ **Fixed 2026-07-10 (review F6):** all three cookie sites now set `SameSite=Lax` explicitly via `setAttribute` |
-| Session cookie name | `__Host-JSESSIONID` since the 2026-07-10 remediation (review F8): browser-enforced Secure + Path=/ + no Domain. Plain-HTTP local dev must override the name (see `application.yml` comment). Istio affinity is unaffected — the recommended `httpCookie` policy uses Envoy's own `epmm-affinity` cookie |
+| Session cookie name | `__Host-JSESSIONID` since the 2026-07-10 remediation (review F8): browser-enforced Secure + Path=/ + no Domain. Plain-HTTP local dev must override the name (see `application.yml` comment). Istio affinity is unaffected — the deployed `httpCookie` policy uses Envoy's own `epmm-affinity` cookie |
 
 ---
 

@@ -475,7 +475,7 @@ K → 認得自己的 SSO session → 直接回一個 code,完全不出登入頁
 
 把 pod 依身分 hash 到一個環(2^32)上的多個點;請求的 key(來源 IP 或 cookie 值)也 hash 成環上一點,**順時針走到最近的 pod** 就是歸屬。這個環的好處是「一致(consistent)」:pod 從 3 台擴到 4 台,只有約 1/N 的 key 需要換 pod,不會全體洗牌。差別只在——**拿什麼當 key**。
 
-### `useSourceIp`(現行設定)為什麼脆弱
+### `useSourceIp`(舊設定,已換掉)為什麼脆弱
 
 `consistentHash.useSourceIp: true` 拿「app sidecar 看到的來源 IP」當 key,三個真實破法:
 
@@ -487,23 +487,23 @@ K → 認得自己的 SSO session → 直接回一個 code,完全不出登入頁
 
 最陰的是:**單副本 dev 環境完美無缺,一上正式多副本就機率性壞掉。**
 
-### `httpCookie`(建議設定)實際怎麼運作 —— wire-level 走一遍
+### `httpCookie`(現行設定)實際怎麼運作 —— wire-level 走一遍
 
-改成拿一顆 **Envoy 自己發的 cookie 值** 當 key,黏著身分就從「網路路徑」變成「這台瀏覽器本身」。DestinationRule 這樣寫:
+改成拿一顆 **Envoy 自己發的 cookie 值** 當 key,黏著身分就從「網路路徑」變成「這台瀏覽器本身」。現在部署的 DestinationRule(`dev/k8s/canary-manual/track-a/base/02-destinationrule.yaml`)是這樣寫的:
 
 ```yaml
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
-  name: pmc-epmmformquerygui
+  name: pmc-epmmformquerygui-dr
 spec:
-  host: pmc-epmmformquerygui.ea-pmc.svc.cluster.local   # 必須指到 app 的 Service,指到 Keycloak 沒用
+  host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local   # 必須指到 app 的 Service,指到 Keycloak 沒用
   trafficPolicy:
     loadBalancer:
       consistentHash:
         httpCookie:
-          name: epmm-affinity
-          ttl: 0s        # session cookie:由 Envoy 自動簽發,關瀏覽器即失效
+          name: epmm-affinity   # 絕不能跟 session cookie(__Host-JSESSIONID / 退回預設的 JSESSIONID)同名
+          ttl: 28800s           # 8h,必須 ≥ server.servlet.session.timeout(validate.sh 檢查 [13])
 ```
 
 假設 3 個 app pod:`pod-A`、`pod-B`、`pod-C`。
@@ -521,8 +521,8 @@ Envoy 發現指定 cookie 不在、而 `ttl` 有設 → 自己**產生一個固�
 
 ```http
 HTTP/1.1 200 OK
-Set-Cookie: epmm-affinity=b7f3a1e9d0c84a2f; Path=/; HttpOnly
-            ⟵ Envoy 簽發的,不是 Spring;ttl:0s → 無 Max-Age,是 session cookie
+Set-Cookie: epmm-affinity=b7f3a1e9d0c84a2f; Max-Age=28800; Path=/; HttpOnly
+            ⟵ Envoy 簽發的,不是 Spring;ttl:28800s → 8 小時後過期
 ```
 
 **第 2 步 — 之後每個請求都自動帶上它。** 瀏覽器存下這顆 cookie,後續請求都帶著:
@@ -533,7 +533,7 @@ Cookie: __Host-JSESSIONID=... ; epmm-affinity=b7f3a1e9d0c84a2f
                                  ⟵ Envoy 拿這個值 hash → 順時針到 pod-A → 每次都 pod-A
 ```
 
-只要瀏覽器不關,Alice 的每個請求都回到 `pod-A`,她的 session、飛行中的 `state`、token 都在那裡,三樣狀態永遠對得上。
+在 cookie 的 8 小時期限內,Alice 的每個請求都回到 `pod-A`,她的 session、飛行中的 `state`、token 都在那裡,三樣狀態永遠對得上。
 
 **第 3 步 — 三個破法為什麼全被解掉:**
 
@@ -543,7 +543,7 @@ Cookie: __Host-JSESSIONID=... ; epmm-affinity=b7f3a1e9d0c84a2f
 | Gateway 多副本 / gateway IP | cookie 騎在瀏覽器身上,跟封包經過哪個 gateway **完全無關** |
 | 手機換 IP | IP 變了,cookie 沒變 → 還是同一個 pod,不跳 |
 
-**第 4 步 — 關瀏覽器之後(`ttl: 0s` 的意義)。** `epmm-affinity` 是 session cookie,關瀏覽器就消失。下次再來沒有這顆 cookie → Envoy 重發一顆 → 可能釘到**不同**的 pod(如 `pod-C`);新 pod 沒有 Alice 的舊狀態 → 觸發 Flow C 的 silent re-auth(`prompt=none`)→ 閃一下轉址就好(等同 §7 矩陣裡「閒置 > 8h、SSO 還活」那一列的行為)。這是可接受的代價,不是 bug。
+**第 4 步 — cookie 過期之後(`ttl: 28800s` 的意義)。** `epmm-affinity` 帶 8 小時期限,從 Envoy 簽發起算、不會因持續操作而延長。為什麼是 8 小時:`ttl` 必須 ≥ servlet session timeout(8h)—— 比較短的話 session 還活著 cookie 就先過期,使用者被換到沒有這個 session 的 pod,被靜默登出(`dev/k8s/scripts/validate.sh` 檢查 [13] 擋這件事)。早期文件建議的 `ttl: 0s`(關瀏覽器即失效)已不採用,完整規則見 `docs/istio-stickiness.md`。過期後下一個請求沒有這顆 cookie → Envoy 重發一顆 → 可能釘到**不同**的 pod(如 `pod-C`);新 pod 沒有 Alice 的舊狀態 → 觸發 Flow C 的 silent re-auth(`prompt=none`)→ 閃一下轉址就好(等同 §7 矩陣裡「閒置 > 8h、SSO 還活」那一列的行為)。這是可接受的代價,不是 bug。
 
 > **一句話:** `useSourceIp` 拿「網路上看到的 IP」當黏著身分,而那個 IP 會被 gateway、NAT、漫遊竄改;`httpCookie` 拿「Envoy 發給這台瀏覽器的一顆 cookie」當身分,只跟著瀏覽器走,以上三種竄改全部無效。它是 §4 三顆 cookie 之外的**第四顆** cookie,由 Envoy 簽發與消費,Spring 完全看不到。
 
