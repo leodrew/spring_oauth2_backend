@@ -100,6 +100,23 @@
     </build>
 
     <profiles>
+        <!-- Build output outside OneDrive (opt-in): set the EPMM_BUILD_DIR env
+             var, e.g. %LOCALAPPDATA%\epmm-build. The repo lives in a OneDrive
+             folder, and its sync locks files under target/ ("Failed to delete
+             target\classes" on clean). Local test runs then never touch it.
+             The Dockerfile COPYs backend/target/*.jar, so build the jar for an
+             image with the profile off:  mvn -B clean package -DskipTests -P !local-build-dir -->
+        <profile>
+            <id>local-build-dir</id>
+            <activation>
+                <property>
+                    <name>env.EPMM_BUILD_DIR</name>
+                </property>
+            </activation>
+            <build>
+                <directory>${env.EPMM_BUILD_DIR}/backend</directory>
+            </build>
+        </profile>
         <!-- SCA (review F11): mvn -P security-scan verify
              Deliberately NOT bound to the default build: the NVD download is
              large and needs network access plus (since NVD API v2) an API key
