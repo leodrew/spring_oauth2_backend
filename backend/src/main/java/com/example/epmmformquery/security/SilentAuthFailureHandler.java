@@ -11,6 +11,8 @@ import org.springframework.security.web.authentication.AuthenticationFailureHand
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
 
+import com.example.epmmformquery.config.ContextPrefix;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -69,7 +71,7 @@ public class SilentAuthFailureHandler implements AuthenticationFailureHandler {
     private void clearHintCookie(HttpServletResponse response) {
         Cookie c = new Cookie(hintCookieName, "");
         c.setMaxAge(0);
-        c.setPath(contextPrefix);
+        c.setPath(ContextPrefix.cookiePath(contextPrefix));
         c.setHttpOnly(true);
         c.setSecure(cookieSecure);
         c.setAttribute("SameSite", "Lax");

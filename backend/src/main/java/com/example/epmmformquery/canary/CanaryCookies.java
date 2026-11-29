@@ -6,6 +6,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 
+import com.example.epmmformquery.config.ContextPrefix;
+
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -22,7 +24,7 @@ public class CanaryCookies {
                          @Value("${app.context-prefix:/gui_epmmFormQuery}") String contextPrefix) {
         this.props = props;
         String configured = props.getCookiePath();
-        this.path = (configured == null || configured.isBlank()) ? contextPrefix : configured;
+        this.path = (configured == null || configured.isBlank()) ? ContextPrefix.cookiePath(contextPrefix) : configured;
     }
 
     /** Set-Cookie value that routes this browser to canary. */

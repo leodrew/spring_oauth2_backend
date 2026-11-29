@@ -8,6 +8,8 @@ import org.springframework.security.oauth2.client.oidc.web.logout.OidcClientInit
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.stereotype.Component;
 
+import com.example.epmmformquery.config.ContextPrefix;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,7 +39,7 @@ public class KeycloakLogoutSuccessHandler extends OidcClientInitiatedLogoutSucce
         super(clientRegistrationRepository);
         setPostLogoutRedirectUri(postLogoutRedirectUri);
         this.hintCookieName = hintCookieName;
-        this.cookiePath = cookiePath;
+        this.cookiePath = ContextPrefix.cookiePath(cookiePath);
         this.cookieSecure = cookieSecure;
     }
 

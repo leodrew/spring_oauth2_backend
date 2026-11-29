@@ -364,7 +364,7 @@ public class SecurityConfig {
      */
     private CookieCsrfTokenRepository spaCsrfTokenRepository() {
         CookieCsrfTokenRepository repo = new CookieCsrfTokenRepository();
-        repo.setCookiePath(contextPrefix);
+        repo.setCookiePath(ContextPrefix.cookiePath(contextPrefix));
         repo.setCookieCustomizer(c -> c.httpOnly(false).sameSite("Lax"));
         return repo;
     }
@@ -388,7 +388,7 @@ public class SecurityConfig {
                 authorizedClientRepository,
                 hintCookieName,
                 hintCookieMaxAge,
-                contextPrefix,
+                ContextPrefix.cookiePath(contextPrefix),
                 hintCookieSecure,
                 canarySwitch);
     }
