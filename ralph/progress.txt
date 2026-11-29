@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 146.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 152.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -29,6 +29,7 @@ Started: Sun Nov 29 13:58:00 2026
 - **To check a property key against a Boot version, read the jars, not the docs**: unzip `META-INF/spring-configuration-metadata.json` from every `~/.m2/.../org/springframework/boot/*/<ver>/*.jar`; renamed keys keep an entry with `deprecation.replacement` (`level: error` = already unbound). Remember Boot also rejects old+new set together for some renames (`MutuallyExclusiveConfigurationPropertiesException`).
 - **Never run two `mvn` commands in parallel, and expect `clean` to fail on OneDrive locks** ("Failed to delete targetasses..."). Run builds sequentially; if `clean` fails, `rm -rf target` (retry) and build without `clean`.
 - **spring-security-test's `csrf()` post-processor permanently mutates the CACHED context**: it swaps the CsrfFilter's repository for `TestCsrfTokenRepository(new HttpSessionCsrfTokenRepository())`, so after `CsrfConfigTest` runs, every later test sharing that context gets an HttpSession on every request. Any "creates no session" assertion must run in its own context (add a distinguishing `@SpringBootTest(properties = ...)`), or it passes alone and fails in the full suite. See `PingControllerTest`.
+- **MockMvc has no ports** (every request claims local port 80, main context only), so anything port-dependent (management port, port-matched chains) needs `@SpringBootTest(webEnvironment = RANDOM_PORT)` + `@LocalServerPort`/`@LocalManagementPort` (both in `org.springframework.boot.test.web.server` in Boot 4.2) and a real `RestClient` over `JdkClientHttpRequestFactory` with `Redirect.NEVER`. Read the BOUND management port from `local.management.port`, never `management.server.port` (0 in tests). `application-test.yml` pins `management.server.port: ${server.port:8080}` so MockMvc tests keep actuator in the main context.
 ---
 
 ## 2026-11-29 14:10 - US-011
@@ -183,4 +184,18 @@ Started: Sun Nov 29 13:58:00 2026
 - **Learnings for future iterations:**
   - `perl -CSD -0pi -e 's/<Chinese literal>/.../'` silently matches nothing: without `use utf8` the pattern stays bytes while the input is decoded as characters. Use the Edit tool for non-ASCII replacements, or add `use utf8;`.
   - The dev/k8s repo sits next to this one (`../../k8s` from ralph/, i.e. `dev/k8s`), and its `validate.sh` checks are numbered `[N]`. Cite them by number, the way the k8s comments do.
+---
+
+## 2026-11-29 - US-009
+- Actuator moved to management port 8081 with Prometheus scrape: `micrometer-registry-prometheus` (Boot-managed version), jar yml sets `management.server.port: 8081`, base-path `/actuator`, exposure `health,info,mappings,prometheus`, health probes, common tags `application` + `track: ${app.canary.track}`.
+- New `SecurityConfig.managementSecurityFilterChain` (`@Order(HIGHEST_PRECEDENCE)`): matches requests whose local port == `local.management.port`; permitAll health/health/**/prometheus/info/mappings, denyAll else; STATELESS, no request cache, no CSRF, no login. Main chain unchanged (US-001 prefixed health entries stay).
+- `application-test.yml`: `management.server.port: ${server.port:8080}` so the MockMvc actuator tests (SecuritySmokeTest, ProbeEndpointAccessTest, RequiredRoleAccessTest) keep testing the same-port case. All still pass.
+- New `ManagementPortTest` (6 tests, real HTTP, both ports random). Tests 146 -> 152. `node scripts/osv-scan.mjs` exit 0 (CRITICAL=0 HIGH=0).
+- **Reverse test (observed, chain absent):** 4/6 failed — `/actuator/prometheus` and `/actuator/mappings` on the management port got 302 `Location: /gui_epmmFormQuery/oauth2/authorization/keycloak`; `/actuator/health/{readiness,liveness}` returned 200 but set `XSRF-TOKEN=...; Path=/gui_epmmFormQuery` (the main chain's CSRF cookie). Confirms Boot applies springSecurityFilterChain to the management child context. With the chain: 6/6 pass.
+- Files: backend/pom.xml, backend/src/main/resources/application.yml, backend/src/main/java/.../config/SecurityConfig.java, backend/src/test/resources/application-test.yml, backend/src/test/java/.../config/ManagementPortTest.java
+- **Learnings for future iterations:**
+  - Without its own chain, the management port inherits the main chain silently: probes even "pass" (200 + stray cookie) so only the cookie assertion catches it for health. Always assert "no Set-Cookie" on management responses.
+  - `management.metrics.tags` is still the live key in Boot 4.2 (checked `spring-boot-micrometer-metrics-4.2.0.jar` metadata, not deprecated).
+  - Hit an app-port endpoint before scraping if you assert on `http_server_requests` — the meter only exists after a request is recorded.
+  - Docs + workspace CLAUDE.md Critical-constraints bullet for the management port are US-010's scope (left for it deliberately).
 ---

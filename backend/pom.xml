@@ -56,6 +56,14 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Prometheus scrape format for /actuator/prometheus on the management
+             port (8081). No version: managed by the Boot parent, so it moves
+             with Boot upgrades and the CVE gate (scripts/osv-scan.mjs). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
         <!-- Test scope -->
         <!-- Boot 4 split test support per module: @AutoConfigureMockMvc now
              lives in spring-boot-webmvc-test, and the security test starter

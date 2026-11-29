@@ -5,11 +5,14 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.authority.mapping.GrantedAuthoritiesMapper;
@@ -149,6 +152,58 @@ public class SecurityConfig {
         // (so /web/?foo=bar comes back as /web/?foo=bar after login)
         cache.setMatchingRequestParameterName(null);
         return cache;
+    }
+
+    /**
+     * The chain for the management port (8081): probes, the Prometheus scrape
+     * and mappings, all without login, without a session and without cookies.
+     *
+     * WHY A SECOND CHAIN AT ALL: Boot does not give the management child
+     * context its own security — it registers the app's
+     * {@code springSecurityFilterChain} on the management server too. Without
+     * this chain every 8081 request would run through the oauth2Login chain
+     * below: the scrape (which never logs in) and mappings get a 302 to
+     * Keycloak, and the probes get a 200 that also sets an XSRF-TOKEN cookie
+     * nobody sends back. kubelet counts 3xx as success, so a redirected probe
+     * checks nothing at all.
+     *
+     * WHY OPENING mappings/info HERE IS ACCEPTABLE: the port is internal-only.
+     * It is not in the Service and never routed by the VirtualService; only
+     * the kubelet and the pod's own Istio sidecar (metrics merging) reach it.
+     * Do not route 8081 through the gateway, and do not fold these rules into
+     * the main chain — on 8080 mappings/info must keep requiring a login.
+     *
+     * WHY MATCH ON THE PORT, NOT THE PATH: the paths overlap with what the
+     * main chain sees when a ConfigMap has not set management.server.port yet
+     * (actuator then lives on 8080, prefixed health permitAll'd there). The
+     * port is the only thing that says "this request reached the internal
+     * listener". It is the BOUND port ({@code local.management.port}), so a
+     * random port in tests matches too; when actuator shares the app port
+     * there is no management server, the property is absent, and this chain
+     * matches nothing.
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public SecurityFilterChain managementSecurityFilterChain(HttpSecurity http,
+                                                             Environment environment) throws Exception {
+        http
+            .securityMatcher(request -> {
+                Integer port = environment.getProperty("local.management.port", Integer.class);
+                return port != null && port > 0 && request.getLocalPort() == port;
+            })
+            .authorizeHttpRequests(a -> a
+                .requestMatchers(
+                        "/actuator/health",
+                        "/actuator/health/**",
+                        "/actuator/prometheus",
+                        "/actuator/info",
+                        "/actuator/mappings"
+                ).permitAll()
+                .anyRequest().denyAll())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .requestCache(c -> c.disable())
+            .csrf(c -> c.disable());
+        return http.build();
     }
 
     @Bean

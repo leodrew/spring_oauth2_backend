@@ -175,15 +175,34 @@ logging:
     org.springframework.security.oauth2.client: INFO
     org.springframework.web.reactive.function.client: INFO
 
-# Actuator endpoints (referenced by SecurityConfig permitAll list)
+# Actuator on a separate, internal-only management port (docs/observability.md)
+# 8081 is never routed by the Service/VirtualService: kubelet probes and the
+# Istio sidecar's metrics merging reach it from inside the pod. Its requests are
+# handled by SecurityConfig.managementSecurityFilterChain (port-matched,
+# stateless, no login); mappings/info are acceptable there only BECAUSE the
+# port is unreachable from outside the pod. A ConfigMap that does not set
+# management.server.port yet keeps actuator on 8080 under the main chain
+# (the prefixed health permitAll entries cover that case).
 management:
+  server:
+    port: 8081
   endpoints:
     web:
+      base-path: /actuator
       exposure:
-        include: health, info
+        include: health, info, mappings, prometheus
   endpoint:
     health:
       show-details: when-authorized
+      # /actuator/health/{readiness,liveness} for the kubelet probes.
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: pmc-epmmformquerygui
+      # stable | canary — the tag that lets one PromQL query compare the two
+      # tracks (both Deployments set APP_TRACK).
+      track: ${app.canary.track}
 
 ---
 spring:
