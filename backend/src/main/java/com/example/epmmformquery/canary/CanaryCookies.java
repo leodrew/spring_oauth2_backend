@@ -15,11 +15,11 @@ public class CanaryCookies {
 
     private final CanaryProperties props;
 
-    /** app.canary.cookie-path when set, otherwise the context prefix. */
+    /** app.canary.cookie-path when set, otherwise the context prefix (default /gui_epmmFormQuery, never "/"). */
     private final String path;
 
     public CanaryCookies(CanaryProperties props,
-                         @Value("${app.context-prefix:/}") String contextPrefix) {
+                         @Value("${app.context-prefix:/gui_epmmFormQuery}") String contextPrefix) {
         this.props = props;
         String configured = props.getCookiePath();
         this.path = (configured == null || configured.isBlank()) ? contextPrefix : configured;

@@ -194,9 +194,9 @@ me which track answered, so that "is path resolution working, and which pod trac
 that a ConfigMap edit cannot silently make the routing cookie host-wide and uncleanable.
 
 **Acceptance Criteria:**
-- [ ] `CanaryProperties.cookiePath` default changes from `"/"` to `"/gui_epmmFormQuery"`.
+- [ ] `CanaryProperties.cookiePath` no longer defaults to `"/"`. An unset `cookie-path` follows `app.context-prefix`, and `/gui_epmmFormQuery` when that is unset too. *(Amended after review: a literal default goes stale when the prefix changes.)*
 - [ ] Its javadoc explains why `"/"` is dangerous: `clear()` only overwrites a cookie whose name, Path and Domain all match.
-- [ ] `CanaryPropertiesBindingTest` gains `cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing`. It binds without `app.canary.cookie-path` and expects `/gui_epmmFormQuery`.
+- [ ] `CanaryCookiePathTest` binds without `app.canary.cookie-path` and expects the Set-Cookie Path to equal the context prefix on both issue and clear, and `/gui_epmmFormQuery` with both keys missing. *(Replaces the planned `CanaryPropertiesBindingTest#cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing`.)*
 - [ ] `mvn -B test` passes.
 
 ### US-008: Bring `docs/istio-stickiness.md` up to the current DestinationRule
@@ -253,7 +253,7 @@ that I do not "fix" a working DestinationRule back to the fragile setting.
 - FR-6: A login-time switch to canary must log exactly one INFO line starting `canary SWITCH_TO_CANARY:`.
 - FR-7: The image must not set `SPRING_CONFIG_LOCATION`, must run as UID 1000, and must expose exactly 8080 and 8081.
 - FR-8: `GET {context-prefix}/rs/gui/ping` must return 200 `{"status":"ok","track":"<track>"}` without authentication or session creation.
-- FR-9: When `app.canary.cookie-path` is absent, the routing cookie Path must be `/gui_epmmFormQuery`.
+- FR-9: When `app.canary.cookie-path` is absent, the routing cookie Path must equal `app.context-prefix` (`/gui_epmmFormQuery` when that is absent too), never `/`.
 - FR-10: All actuator endpoints must be served on management port 8081 under `/actuator`. On 8081, health, prometheus, info and mappings answer without authentication or session creation; any other path is denied.
 - FR-11: `/actuator/prometheus` must expose Micrometer metrics tagged `application="pmc-epmmformquerygui"` and `track="<app.canary.track>"`.
 - FR-12: The app port 8080 must no longer serve actuator endpoints once `management.server.port` is set.
@@ -329,7 +329,7 @@ Every k8s manifest change needs its `scripts/validate.sh` assertion in the same 
 | K-3 | Both ConfigMaps: add `logging.pattern.console: "%d{HH:mm:ss.SSS} [%X{traceId:-}] %-5level %logger{36} - %msg%n"`. The MDC key `traceId` is filled by `RequestTracingFilter`. Re-sync `config-hash`. Add it to CANARY-COMPLETE App. C.2 (falls back to Boot's default pattern → no request correlation). | `track-a/release/10-*.yaml`, `11-*.yaml`, `CANARY-COMPLETE.md` §3.5 / App. C | none |
 | K-4 | Drop `logging.level.org.springframework.web.servlet.DispatcherServlet: DEBUG` from both ConfigMaps; re-sync `config-hash`. **Keep** `mappings` in `exposure.include` (decided 2026-11-29). | same ConfigMaps | none |
 | K-5 | After the image with US-001 ships: remove the "⚠ 已知缺口：這三個探針目前是假的" block (`20-deployment-stable.yaml:168-190` and the canary twin), and close CANARY-COMPLETE §3.6 / §10 #9. | Deployments, `CANARY-COMPLETE.md` | US-001 released |
-| K-6 | After US-002/006/007 ship: close §10 #10 (`/page` drift) and the `rs/gui/ping` half of #13. Change App. C.2's `app.canary.cookie-path` row (Java default is now `/gui_epmmFormQuery`, not `"/"`). Update §6.2:910 to note that the login-time exit now carries `user=`/`cause=` (US-004). | `CANARY-COMPLETE.md` | US-002/004/006/007 released |
+| K-6 | After US-002/006/007 ship: close §10 #10 (`/page` drift) and the `rs/gui/ping` half of #13. Change App. C.2's `app.canary.cookie-path` row (unset now falls back to `app.context-prefix`, default `/gui_epmmFormQuery`, never `"/"`). Update §6.2:910 to note that the login-time exit now carries `user=`/`cause=` (US-004). | `CANARY-COMPLETE.md` | US-002/004/006/007 released |
 | K-7 | After US-005 ships: update the Deployment comments that quote "image 的 Dockerfile:120 ENV SPRING_CONFIG_LOCATION=file:/config/application.yaml" (`20-deployment-stable.yaml:108`, `21-deployment-canary.yaml:88`). `runAsUser: 1000` stays. | Deployments | US-005 released |
 | K-9 | Management port, after the image with US-009 ships.<br>**Both ConfigMaps:** `management.server.port: 8081`, `management.endpoints.web.base-path: /actuator`, `exposure.include: health,info,mappings,prometheus`, `management.metrics.tags.application` / `track`. Add these to CANARY-COMPLETE App. C.2 (missing port → actuator falls back onto 8080 behind login). Re-sync `config-hash`.<br>**Deployments:** add `containerPort: 8081` (`name: http-mgmt`). Move the startup / readiness / liveness probes to `port: 8081`, path `/actuator/health/{readiness,liveness}`. Update validate check [7], which ties probe paths to base-path, and add a check that the probe port equals `management.server.port`.<br>**Scraping:** prometheus annotations or a PodMonitor, see §9. Do **not** add 8081 to the Service or the VirtualService. | ConfigMaps, Deployments, `CANARY-COMPLETE.md` §3.6 / App. C, `scripts/validate.sh` | US-009 released; ConfigMap and probe changes in **one** apply, otherwise the probes 404 |
 | K-8 | Bump the image tag (`your-registry/pmc-epmmformquerygui:1.2.3` placeholder) to the release containing these stories. | Deployments | all stories |

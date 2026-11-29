@@ -3,6 +3,10 @@ package com.example.epmmformquery.canary;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
@@ -50,5 +54,29 @@ class CanaryCookiePathTest {
         props.setCookiePath("/explicit");
 
         assertThat(new CanaryCookies(props, "/other-app").issue()).contains("Path=/explicit;");
+    }
+
+    @Configuration
+    @EnableConfigurationProperties(CanaryProperties.class)
+    @Import(CanaryCookies.class)
+    static class CookiesOnly {
+    }
+
+    /**
+     * Worst case: the ConfigMap that replaced the yml carries neither
+     * app.canary.cookie-path nor app.context-prefix. The real @Value default
+     * decides, and it must still be the prefix, never a host-wide "/".
+     */
+    @Test
+    void withBothKeysMissingTheCookieStaysUnderTheDefaultPrefixNotSlash() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(CookiesOnly.class)
+                .withPropertyValues("app.canary.enabled=true", "app.canary.track=canary")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    CanaryCookies cookies = ctx.getBean(CanaryCookies.class);
+                    assertThat(cookies.issue()).contains("Path=/gui_epmmFormQuery;");
+                    assertThat(cookies.clear()).contains("Path=/gui_epmmFormQuery;");
+                });
     }
 }

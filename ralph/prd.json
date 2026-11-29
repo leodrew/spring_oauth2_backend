@@ -156,9 +156,9 @@
       "title": "Default app.canary.cookie-path to the context prefix",
       "description": "As an operator, I want a missing cookie-path key to fall back to a safe value, so that a ConfigMap edit cannot silently make the routing cookie host-wide and uncleanable.",
       "acceptanceCriteria": [
-        "CanaryProperties.cookiePath default changes from \"/\" to \"/gui_epmmFormQuery\"",
+        "CanaryProperties.cookiePath no longer defaults to \"/\": when app.canary.cookie-path is unset the cookie Path follows app.context-prefix, and /gui_epmmFormQuery when that is unset too (amended after review: a literal default goes stale when the prefix changes)",
         "Its javadoc explains why \"/\" was dangerous: CanaryCookies.clear() only replaces a cookie whose name, Path and Domain all match, so a '/' cookie survives the clear and strands the user on canary for 8h",
-        "CanaryPropertiesBindingTest gains cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing: binding app.canary.* WITHOUT cookie-path yields /gui_epmmFormQuery",
+        "CanaryCookiePathTest (replaces CanaryPropertiesBindingTest#cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing): binding app.canary.* WITHOUT cookie-path yields a Set-Cookie Path equal to the context prefix on issue and clear, and /gui_epmmFormQuery with both keys missing",
         "Tests pass",
         "Typecheck passes"
       ],

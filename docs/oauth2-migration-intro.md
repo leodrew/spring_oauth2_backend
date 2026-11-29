@@ -619,7 +619,7 @@ flowchart LR
 # syntax=docker/dockerfile:1
 # 多階段:前端 build →(jar surgery 注入)→ 精簡 runtime。
 # Build context = repo 根目錄(需有 frontend/ 與 backend/):
-#   cd backend && mvn -B clean package -DskipTests
+#   cd backend && mvn -B clean package -DskipTests -P !local-build-dir
 #   docker build -f Dockerfile -t <registry>/pmc-epmmformquerygui:${TAG} .
 
 ARG PROJECT_NAME=gui_epmmFormQuery

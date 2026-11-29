@@ -20,7 +20,7 @@
 # matter which React tool built the bundle.
 #
 # Build context = repo root:
-#   (cd backend && mvn -B clean package -DskipTests)
+#   (cd backend && mvn -B clean package -DskipTests -P !local-build-dir)
 #   docker build -f Dockerfile -t <registry>/pmc-epmmformquerygui:${TAG} .
 #   # older CRA project:
 #   docker build --build-arg REACT_BUILD_DIR=build -f Dockerfile -t ... .
