@@ -25,6 +25,9 @@ Started: Sun Nov 29 13:58:00 2026
 
 - **CVE gate = `node scripts/osv-scan.mjs` from the repo root** (exit 1 = CRITICAL, 2 = could not check — never clean). Run it after any `backend/pom.xml` change. On Windows, anything spawning `mvn.cmd` must pass ONE command string with `shell: true` and quote only args containing spaces/metachars — a quoted `"-B"` makes mvn.cmd exit 1 with no output.
 - **This branch was cut from ralph/canary-static-assets, not master** — master has no canary/ package. Never recreate the branch from master/main.
+- **Boot 4 (since US-012): the first `mvn` after any Boot/plugin version change must run ONLINE.** `-o` fails with "has not been downloaded" even for plugins (Boot 4.2 manages surefire 3.6.1). Test-support classes moved per module: `@AutoConfigureMockMvc` is `org.springframework.boot.webmvc.test.autoconfigure` (from `spring-boot-starter-webmvc-test`). MVC serializes with Jackson 3 (`tools.jackson.databind`); `com.fasterxml.jackson.databind` is no longer on the classpath, only the `com.fasterxml.jackson.annotation` annotations remain.
+- **To check a property key against a Boot version, read the jars, not the docs**: unzip `META-INF/spring-configuration-metadata.json` from every `~/.m2/.../org/springframework/boot/*/<ver>/*.jar`; renamed keys keep an entry with `deprecation.replacement` (`level: error` = already unbound). Remember Boot also rejects old+new set together for some renames (`MutuallyExclusiveConfigurationPropertiesException`).
+- **Never run two `mvn` commands in parallel, and expect `clean` to fail on OneDrive locks** ("Failed to delete targetasses..."). Run builds sequentially; if `clean` fails, `rm -rf target` (retry) and build without `clean`.
 ---
 
 ## 2026-11-29 14:10 - US-011
@@ -52,4 +55,35 @@ Started: Sun Nov 29 13:58:00 2026
   - US-012 must clear netty-handler CVE-2026-75595 too (needs netty >= 4.1.137 / 4.2.17), not only the Spring/Tomcat ones listed in the PRD.
   - `--offline` makes only Maven offline; OSV still needs network, and an unreachable OSV is exit 2, not 0.
   - mvn.cmd spawn quoting gotcha recorded in Codebase Patterns.
+---
+
+## 2026-11-29 15:10 - US-012
+- Upgraded `backend/pom.xml` parent 3.5.16 -> **4.2.0** (java.version stays 17). It resolves to Spring Framework 7.1.0, Spring Security 7.2.0, Tomcat 11.0.27, Netty 4.2.20.Final, Jackson 3.1.8 (read from spring-boot-dependencies-4.2.0.pom).
+- Starters, every name checked against the artifactIds in `spring-boot-dependencies-4.2.0.pom`:
+  - `spring-boot-starter-web` -> `spring-boot-starter-webmvc`
+  - `spring-boot-starter-oauth2-client` -> `spring-boot-starter-security-oauth2-client`
+  - kept: `spring-boot-starter-security`, `spring-boot-starter-webflux` (still the Boot 4 name; we only use the static `WebClient.builder()`, no `WebClient.Builder` bean), `spring-boot-starter-actuator`, `spring-boot-starter-test`
+  - test: added `spring-boot-starter-webmvc-test`, `spring-boot-starter-security-test` (brings spring-security-test, which replaces the direct `org.springframework.security:spring-security-test` dependency) and `spring-boot-starter-security-oauth2-client-test`
+- Compile fixes (test code only; `src/main` compiled unchanged with zero deprecation warnings under `-Dmaven.compiler.showDeprecation=true`):
+  - 9 test classes: `org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc` -> `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc`
+  - `UserInfoSerializationTest`: `com.fasterxml.jackson.databind.ObjectMapper` -> `tools.jackson.databind.ObjectMapper`. Jackson 2 databind is no longer on the classpath, and Boot 4 MVC serializes `UserInfo` with Jackson 3, so the test now checks the serializer production actually uses. Same call (`new ObjectMapper().writeValueAsString(me)`), same assertions.
+  - **No assertion changed, no test deleted/disabled.** Tests: 129/129 (same count as before).
+- Behaviour guards: all are covered by the unchanged tests and all pass (PKCE S256/prompt=none `SilentAuthRequestResolverTest`, login_required cookie clear `SilentAuthFailureHandlerTest`, `__Host-JSESSIONID`/CSRF cookie/401-vs-302 `SecuritySmokeTest`+`CsrfConfigTest`, canary `Canary*Test`, ETag/no Last-Modified `StaticAssetCachingTest`). No `AntPathRequestMatcher` was reintroduced. Every WARN line in the test log is identical to the Boot 3.5.16 run.
+- **Property renames.** Method: every `server.*`/`spring.*`/`management.*`/`logging.*` key in `application.yml`, `application-test.yml`, the dev/k8s ConfigMaps (track-a `10-configmap-stable`, `11-configmap-canary`, track-b `10-configmap-1.2.3`) and the `SPRING_*`/`SERVER_*` env vars of the Deployments, checked against `META-INF/spring-configuration-metadata.json` from all 22 Boot 4.2.0 jars on the classpath. That metadata carries every rename from 4.0, 4.1 and 4.2 (old key with `deprecation.replacement`), so it is a complete and version-exact version of the migration-guide read for the keys we actually use. Result:
+  - **`server.forward-headers-strategy` -> `server.request.header.forwarded.strategy`** (deprecated since 4.2.0, removal in 4.4.0; still binds on 4.2). **Not renamed in this story, on purpose:** `ForwardedHeaderStrategy.get()` throws `MutuallyExclusiveConfigurationPropertiesException` when both keys are set, and the prod ConfigMaps (which replace the jar yml) still use the old key, so the jar and the ConfigMaps must switch in one coordinated change. Added **K-10** to `tasks/prd-bff-canary-fit.md` §10 and a warning comment at the key in `application.yml`.
+  - All other keys: unchanged in 4.2 (incl. `server.servlet.session.cookie.*`, `spring.security.oauth2.client.*`, `spring.task.scheduling.pool.size`, `management.endpoints.web.*`, `management.endpoint.health.*`, `logging.pattern.console`, `logging.level.*`, env `SPRING_CONFIG_LOCATION`).
+  - Pre-existing, not a rename: track-b `10-configmap-1.2.3.yaml` has an empty `management.endpoints:` node (null, binds to nothing, same on 3.5).
+- CVE gate, `node scripts/osv-scan.mjs`, exit 0:
+  ```
+  Scanned 101 runtime dependencies against OSV.dev (fail-on: CRITICAL)
+  Summary: CRITICAL=0 HIGH=0 MODERATE=0 LOW=0 UNKNOWN=0
+  OK: nothing at or above CRITICAL
+  ```
+  No HIGH findings, so no managed-version overrides were needed. (Before: CRITICAL=10 HIGH=11 MODERATE=16.)
+- Docs: repo-root `CLAUDE.md` header -> "Spring Boot 4.2.x / Spring Security 7.2.x"; same for the `application.yml` header; pom comment rewritten for Boot 4.2. DockerfileInjectionPathTest passes.
+- Files: `backend/pom.xml`, `backend/src/main/resources/application.yml`, 10 test classes (imports only), `CLAUDE.md`, `tasks/prd-bff-canary-fit.md` (untracked dir, edited in place, not committed, same as earlier stories), `ralph/prd.json`, `ralph/progress.txt`.
+- **Learnings for future iterations:**
+  - The first build after the bump must run online: Boot 4.2 manages surefire 3.6.1, and `-o` fails on that even after `test-compile` succeeded.
+  - US-009 (Prometheus / management port) is now on Boot 4: `management.server.port`, `management.endpoints.web.base-path` and `management.metrics.tags.*` must be checked against Boot 4.2 metadata, not 3.5 docs. Prometheus needs `micrometer-registry-prometheus`; check the BOM for a Boot 4 starter first (`spring-boot-starter-micrometer-metrics` exists).
+  - Main code needed no changes: Spring Security 7 kept every API this app uses (`PathPatternRequestMatcher`, `OidcClientInitiatedLogoutSuccessHandler`, `CookieCsrfTokenRepository` customizer, `HttpStatusEntryPoint`).
 ---

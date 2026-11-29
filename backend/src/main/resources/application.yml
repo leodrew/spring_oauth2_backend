@@ -1,6 +1,6 @@
 # =============================================================================
 # pmc-epmmformquerygui — application.yml
-# Spring Boot 3.5.x · Spring Security 6.5.x · Java 17 · Keycloak OIDC
+# Spring Boot 4.2.x · Spring Security 7.2.x · Java 17 · Keycloak OIDC
 # =============================================================================
 
 app:
@@ -96,6 +96,11 @@ server:
   # URI can resolve to http:// (exact-match failure at Keycloak). Safe when no
   # X-Forwarded-* headers arrive (no-op); the pod is only reachable via the
   # sidecar, so trusting these headers is acceptable. Do not remove.
+  # Boot 4.2 deprecates this key (removal in 4.4) in favour of
+  # server.request.header.forwarded.strategy. The two are MUTUALLY EXCLUSIVE:
+  # setting both fails startup. Rename it here and in every ConfigMap in ONE
+  # change (PRD K-10) - the prod ConfigMap replaces this file, so a key that
+  # disappears from it silently drops back to "no forwarded-header handling".
   forward-headers-strategy: framework
   servlet:
     session:

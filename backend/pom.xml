@@ -4,13 +4,15 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <!-- Keep on the latest 3.5.x patch: 3.5.4 shipped Spring Security 6.5.2,
-         inside the affected range of CVE-2025-41248 (fixed in 6.5.5 / Boot
-         3.5.6). Run the security-scan profile below to catch the next one. -->
+    <!-- Boot 4.2.x (US-012): Boot 3.5 left OSS support on 2026-06-30 and its
+         last release (3.5.16) still carried CRITICAL Spring Framework, Tomcat
+         and Netty CVEs that are fixed only on the Framework 7 / Tomcat 11 /
+         Netty 4.2 lines Boot 4 manages. Keep on the latest 4.2.x patch and run
+         `node scripts/osv-scan.mjs` (repo root) after every bump. -->
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.16</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -27,7 +29,7 @@
         <!-- Web layer (servlet stack) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
 
         <!-- Security + OAuth2 client (authorization code flow + WebClient filter) -->
@@ -37,7 +39,7 @@
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-oauth2-client</artifactId>
+            <artifactId>spring-boot-starter-security-oauth2-client</artifactId>
         </dependency>
 
         <!-- WebFlux brings in the WebClient + the OAuth2 filter function for it.
@@ -55,14 +57,27 @@
         </dependency>
 
         <!-- Test scope -->
+        <!-- Boot 4 split test support per module: @AutoConfigureMockMvc now
+             lives in spring-boot-webmvc-test, and the security test starter
+             brings spring-security-test (SecurityMockMvcRequestPostProcessors). -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
-            <groupId>org.springframework.security</groupId>
-            <artifactId>spring-security-test</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-client-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
