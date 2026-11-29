@@ -64,9 +64,21 @@ app:
   # Issues the routing cookie the Istio VirtualService matches on, so pilot
   # users no longer paste a bookmarklet. Every default keeps traffic on stable.
   canary:
-    # Only the canary Deployment sets this true. A stable pod handing out
-    # cookies while the canary sits at replicas 0 would strand its users on a
-    # 503 — the VirtualService rule matches, the subset has no endpoint.
+    # Master switch. BOTH Deployments (stable and canary) set
+    # APP_CANARY_ENABLED=true; the pilot roster below is what actually gates
+    # switching, so a pilot starts and ends by editing the roster ConfigMap,
+    # never by restarting stable. The jar default stays false so a bare
+    # `java -jar` (or a pod that never got the canary config) routes nobody.
+    # Operating order:
+    #   start:     canary replicas 1 Ready -> verify it through the gateway with
+    #              the cookie -> add users to the roster.
+    #   wind down: empty the roster -> wait >= 90s (kubelet sync <= 60s +
+    #              roster reload 30s) -> canary APP_CANARY_ENABLED=false (drains
+    #              remaining cookie holders on their next navigation) -> roll
+    #              the canary image back.
+    #   NEVER replicas: 0 — a non-empty roster with no canary endpoint strands
+    #   switched users on a 503 (the VirtualService rule matches, the subset
+    #   has no endpoint).
     enabled: ${APP_CANARY_ENABLED:false}
     # Both Deployments already set APP_TRACK.
     track: ${APP_TRACK:stable}

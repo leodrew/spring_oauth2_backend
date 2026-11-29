@@ -22,11 +22,21 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class CanaryProperties {
 
     /**
-     * Master switch. Defaults to FALSE on purpose: the canary Deployment sits
-     * at replicas 0 most of the time, and a stable pod that issued cookies
-     * while no canary endpoint existed would strand its users on a 503 (the
-     * VirtualService rule still matches the cookie, the subset has no
-     * endpoint). Only the canary Deployment sets APP_CANARY_ENABLED=true.
+     * Master switch. Deployed, BOTH tracks run with APP_CANARY_ENABLED=true and
+     * the pilot roster is the live switch: stable switches whoever is on it at
+     * login, canary evicts whoever is not. Starting or ending a pilot is a
+     * roster edit, never a restart of stable.
+     *
+     * The jar default is still FALSE on purpose, so a bare {@code java -jar} or
+     * a pod that never received the canary config routes nobody.
+     *
+     * Because stable is always on, the roster must be emptied BEFORE the canary
+     * goes away. Wind-down order: empty the roster, wait >= 90s (kubelet sync
+     * <= 60s + roster reload 30s), set the canary's APP_CANARY_ENABLED=false
+     * (drains remaining cookie holders on their next navigation), then roll the
+     * canary image back. Never scale the canary to replicas 0: a non-empty
+     * roster with no canary endpoint strands switched users on a 503 (the
+     * VirtualService rule still matches the cookie, the subset has no endpoint).
      */
     private boolean enabled = false;
 

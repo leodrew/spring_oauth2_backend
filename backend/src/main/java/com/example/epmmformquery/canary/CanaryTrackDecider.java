@@ -20,6 +20,20 @@ import org.springframework.stereotype.Component;
  *
  * The table converges: whatever a redirect leads to, the request after it
  * lands on a NONE row, so no pair of states can bounce a user back and forth.
+ *
+ * Operating contract: deployed, BOTH tracks run with enabled=on, so the rows
+ * that matter in production are the "on" rows and the roster is the live
+ * switch — stable switches rostered users at login, canary evicts everyone
+ * else. The "off" rows are the jar default (routes nobody) and the canary's
+ * wind-down drain (after the roster has been emptied and has propagated).
+ *
+ * Each pod reloads the roster on its own clock, so for up to ~90s after a
+ * removal stable can still list a user canary no longer does. That skew costs
+ * at most two hops, once (SWITCH on stable, EVICT on canary): back on stable
+ * the user's session from that login is still valid, so the decider is not
+ * consulted again, and the eviction filter never runs on stable. There is
+ * deliberately no back-off cookie for this; see
+ * CanaryTrackDeciderTest#rosterRemovalConvergesWithinTwoHops.
  */
 @Component
 public class CanaryTrackDecider {

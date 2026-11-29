@@ -134,8 +134,9 @@ class LoginSuccessHandlerCanaryTest {
 
     @Test
     void disabledCanaryNeverIssuesTheCookieEvenForARosteredUser() throws Exception {
-        // Master switch off is the default. A stable pod issuing cookies while
-        // the canary sits at replicas 0 would strand users on a 503.
+        // Master switch off is the JAR default, so a bare `java -jar` (or a pod
+        // that never got the canary config) never routes anyone. Deployed, both
+        // tracks run it ON and the roster gates switching.
         LoginSuccessHandler handler = handler(props("stable", false), "leo");
 
         MockHttpServletResponse res = new MockHttpServletResponse();
@@ -159,6 +160,45 @@ class LoginSuccessHandlerCanaryTest {
         handler.onAuthenticationSuccess(req, res, authAs("leo"));
 
         assertThat(setCookies(res)).noneMatch(c -> c.contains("canary=always"));
+        assertThat(res.getCookie(HINT)).isNotNull();
+    }
+
+    /**
+     * The operating contract: BOTH Deployments run with APP_CANARY_ENABLED=true
+     * and the roster alone decides who moves. This is the stable side of that
+     * contract — a rostered user logging in on stable is switched with no
+     * bookmarklet and no restart of stable per pilot.
+     */
+    @Test
+    void stablePodWithMasterSwitchOnSwitchesARosteredUser() throws Exception {
+        LoginSuccessHandler handler = handler(props("stable", true), "leo");
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        handler.onAuthenticationSuccess(
+                new MockHttpServletRequest("GET", "/gui_epmmFormQuery/web/"), res, authAs("leo"));
+
+        assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
+        assertThat(setCookies(res))
+                .as("routing cookie scoped to the app prefix, like XSRF-TOKEN")
+                .anyMatch(c -> c.startsWith("canary=always") && c.contains("Path=/gui_epmmFormQuery"));
+        assertThat(res.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(res.getCookie(HINT)).as("ea_login_hint must survive the switch").isNotNull();
+    }
+
+    /**
+     * With the master switch on everywhere, an empty roster is the "pilot off"
+     * state — the first step of winding a pilot down. Nobody may be switched.
+     */
+    @Test
+    void stablePodWithMasterSwitchOnAndEmptyRosterSwitchesNobody() throws Exception {
+        LoginSuccessHandler handler = handler(props("stable", true));
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        handler.onAuthenticationSuccess(
+                new MockHttpServletRequest("GET", "/gui_epmmFormQuery/web/"), res, authAs("leo"));
+
+        assertThat(res.getRedirectedUrl()).isEqualTo("/gui_epmmFormQuery/web/");
+        assertThat(setCookies(res)).noneMatch(c -> c.startsWith("canary="));
         assertThat(res.getCookie(HINT)).isNotNull();
     }
 
