@@ -81,6 +81,9 @@
              Deliberately NOT bound to the default build: the NVD download is
              large and needs network access plus (since NVD API v2) an API key
              — set it via -Dnvd.api.key=... or the NVD_API_KEY env var.
+             No NVD key? `node scripts/osv-scan.mjs` from the repo root is the
+             no-key alternative (OSV.dev) and is the CVE gate every story must
+             pass: exit 1 = CRITICAL found, exit 2 = could not check.
              Alert especially on the security/oauth2 starters. -->
         <profile>
             <id>security-scan</id>

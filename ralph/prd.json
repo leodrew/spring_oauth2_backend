@@ -1,146 +1,224 @@
 {
   "project": "pmc-epmmformquerygui",
-  "branchName": "ralph/canary-static-assets",
-  "description": "BFF canary static-asset correctness. Java 17 / Spring Boot 3.5.16 / Maven project at dev/spring_oauth2_backend (Maven module in backend/). NOT a TypeScript project: the typecheck equivalent is `mvn -B test-compile` and tests are `mvn -B test`, both run from the backend/ directory. Baseline is 92 passing tests; no story may regress them. Problem being fixed: static resources are served with Cache-Control: no-cache but the only validator Spring emits is Last-Modified (spring.web.resources.cache.use-last-modified defaults to true and nothing overrides it). Because the canary image is always built after stable, its files are always newer, so a user returning from canary to stable gets a 304 and keeps running canary's bytes. Full analysis in dev/k8s/tasks/prd-bff-canary-static-assets.md; operations context in dev/k8s/canary-manual/canary-ops-runbook.md. Scope is the spring_oauth2_backend repo only (its default branch is master, not main) - doc updates that live in the dev/k8s repo are deliberately excluded.",
+  "branchName": "ralph/bff-canary-fit",
+  "description": "BFF fit for the dev/k8s track-a canary deployment. Java 17 / Maven project (Spring Boot 3.5.16 at branch start; US-012 upgrades it to 4.2.0) at dev/spring_oauth2_backend (Maven module in backend/). NOT a TypeScript project: the typecheck equivalent is `mvn -B test-compile` and tests are `mvn -B test`, both run from the backend/ directory (add -o for offline). Baseline is 129 passing tests; no story may regress them. CVE RULE: no CRITICAL CVE may remain in shipped dependencies - every story that touches backend/pom.xml must finish with `node scripts/osv-scan.mjs` exiting 0 (script added by US-011). Story IDs are not in execution order: US-011 and US-012 run first (priority 1-2), then US-001..US-010 (priority 3-12). BRANCH: ralph/bff-canary-fit was created from ralph/canary-static-assets (7745b8d) - NEVER recreate it from master/main: master does not contain the canary/ package at all. Full requirements, evidence and rationale: tasks/prd-bff-canary-fit.md (read the story's section and §7 Technical Considerations before starting). Problems being fixed (committee review 2026-11-29, 0/3): stable never issues the canary cookie (fixed by k8s env + docs/tests here), health probes always green because the ConfigMap's prefixed actuator base-path is not in permitAll, /page/** 404s because ExternalPageController lacks the context prefix, the login-time canary log line lacks user=/cause=, Dockerfile defaults contradict the manifests, /rs/gui/ping has no controller, cookie-path defaults to '/', stale stickiness doc, and Prometheus metrics need a separate management port 8081. Scope is the spring_oauth2_backend repo only (default branch master) - the dev/k8s changes in PRD §10 (K-1..K-9) are deliberately excluded; do not edit dev/k8s. The repo-root CLAUDE.md 'Critical constraints' are load-bearing and must keep holding.",
   "userStories": [
     {
-      "id": "US-001",
-      "title": "Add ContentHashEtagGenerator (class and unit tests only, not wired)",
-      "description": "As a developer, I need a content-based ETag generator so that HTTP cache validation can compare file content instead of timestamps.",
+      "id": "US-011",
+      "title": "Add a no-API-key CVE gate script (OSV.dev)",
+      "description": "As a maintainer, I want one command that fails when a shipped dependency has a CRITICAL vulnerability, so that every story (and the Boot upgrade) can prove it introduces no critical CVE. The existing `mvn -P security-scan verify` (OWASP dependency-check) needs an NVD API key this machine does not have, so it cannot be the gate.",
       "acceptanceCriteria": [
-        "Create backend/src/main/java/com/example/epmmformquery/config/ContentHashEtagGenerator.java implementing java.util.function.Function<org.springframework.core.io.Resource, String>",
-        "Returns a hex SHA-256 hash of the resource bytes (first 16 hex chars is enough); Spring adds the surrounding quotes itself",
-        "Memoizes results in a ConcurrentHashMap keyed on the resource URL, falling back to getDescription() when getURL() throws; jar resources never change at runtime so no invalidation is needed",
-        "Returns null rather than throwing when a resource cannot be read, and logs a warning - this code runs on 100% of production traffic and must degrade to 'no validator' instead of a 5xx",
-        "Add backend/src/test/java/com/example/epmmformquery/config/ContentHashEtagGeneratorTest.java",
-        "Test: two resources with different bytes produce different ETags",
-        "Test: two resources with identical bytes produce identical ETags",
-        "Test: a resource whose getInputStream() throws returns null and does not propagate the exception",
-        "Test: calling the generator twice for the same resource opens the stream only once (assert with a counting Resource wrapper) - this proves memoization",
-        "Do NOT wire it into WebAppConfig in this story - this story adds the class only and must produce zero behavior change",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions in the 92 existing tests"
+        "New scripts/osv-scan.mjs (Node 18+ ESM, no npm dependencies, uses global fetch), run from the repo root as: node scripts/osv-scan.mjs [--fail-on=critical|high] [--offline] (default --fail-on=critical)",
+        "It runs `mvn -B -q dependency:list -DincludeScope=runtime -DoutputFile=<tmp file>` in backend/ (adds -o when --offline is given), parses group:artifact:version for every resolved jar, and POSTs them in one batch to https://api.osv.dev/v1/querybatch with ecosystem Maven",
+        "For every returned vuln id it GETs https://api.osv.dev/v1/vulns/<id> and reads database_specific.severity (CRITICAL/HIGH/MODERATE/LOW), the CVE alias and the fixed versions",
+        "Prints one line per finding: severity | GHSA id | CVE | package@version | fixed in, sorted CRITICAL first, then a count per severity",
+        "Exit code: 1 when any finding is at or above the --fail-on level; 2 when OSV or Maven could not be reached (a network failure must never be reported as clean); 0 otherwise",
+        "Sends only public Maven coordinates: no tokens, no env vars, no repo content",
+        "The security-scan profile comment in backend/pom.xml mentions the script as the no-key alternative; the profile itself stays",
+        "Repo-root CLAUDE.md Commands section gains: CVE gate = `node scripts/osv-scan.mjs` (network required; exit 1 = CRITICAL found)",
+        "Run it on the CURRENT tree (Boot 3.5.16) and paste its summary into progress.txt. It is EXPECTED to exit 1: on 2026-11-29 it found 9 CRITICAL / 11 HIGH, including Spring Framework 6.2.19 CVE-2026-47884/47890/47892 (no 6.2.x OSS fix) and Tomcat 10.1.55 CVE-2026-65905/65637/65182/68525/55276. Do not fix them in this story",
+        "Typecheck passes"
       ],
       "priority": 1,
       "passes": true,
-      "notes": "Class + 5 unit tests added; deliberately NOT wired into WebAppConfig (US-002 does that), so this story is a zero-behavior-change commit. Suite went 92 -> 97."
+      "notes": "Scan of Boot 3.5.16 tree exits 1: CRITICAL=10 HIGH=11 MODERATE=16 (counted per package; netty-handler CVE-2026-75595 is new vs the PRD count of 9)."
+    },
+    {
+      "id": "US-012",
+      "title": "Upgrade to Spring Boot 4.2.0 to clear all CRITICAL CVEs",
+      "description": "As a maintainer, I want the BFF on a supported Spring Boot line with zero CRITICAL CVEs. Boot 3.5 left OSS support on 2026-06-30 and 3.5.16 is its last release; the Spring Framework criticals are fixed only in 7.0.9+, so a Boot 4 upgrade is the only way to clear them. Boot 4.2.0 (2026-11-19, OSS support to 2027-12) manages Spring Framework 7.1.0, Spring Security 7.2.0, Tomcat 11.0.27, Netty 4.2.20, Jackson 3.1.8 / 2.21.8, all clean in OSV on 2026-11-29. Behaviour must not change.",
+      "acceptanceCriteria": [
+        "backend/pom.xml parent spring-boot-starter-parent -> 4.2.0; java.version stays 17 (Boot 4 baseline; do not change the JDK in this story)",
+        "Starters renamed to the Boot 4 modular names where Boot 4 renamed them (e.g. spring-boot-starter-web -> spring-boot-starter-webmvc, spring-boot-starter-oauth2-client -> spring-boot-starter-security-oauth2-client) and matching test starters added (e.g. spring-boot-starter-webmvc-test, spring-boot-starter-security-test). Verify every name against the Boot 4.2 BOM (spring-boot-dependencies-4.2.0.pom), do not guess; no deprecated starter left in pom.xml",
+        "Fix compile/API breaks with the minimum change: moved packages (e.g. @AutoConfigureMockMvc, used in 9 test classes), removed/renamed Spring Security 7 APIs, and Jackson 3 (tools.jackson) where Boot 4 now injects Jackson 3. Keep the one com.fasterxml.jackson usage only if it still compiles and serializes identically; otherwise migrate it",
+        "The FIRST build after the parent bump runs online (no -o) so Maven can download Boot 4; later runs may use -o",
+        "All 129 existing tests pass with NO test deleted, disabled or weakened: only imports, package names and API mechanics may change in test code, and any assertion change must be justified line by line in progress.txt",
+        "Behaviour guards still hold (all covered by existing tests, none may be removed): PKCE S256 on every authorization request, prompt=none silent auth with login_required clearing the hint cookie, __Host-JSESSIONID, the single CSRF cookie customizer, 401 for /rs/** vs 302 elsewhere, canary cookie/eviction/leave, static ETag with no Last-Modified, PathPatternRequestMatcher only",
+        "Read the Spring Boot 4.0, 4.1 and 4.2 migration guides / release notes for property renames affecting keys this app or the dev/k8s ConfigMaps use (server.*, spring.security.oauth2.*, management.*, spring.task.*, logging.*). List every renamed key in progress.txt AND add it as a new K-row in the Cross-repo dependencies table of tasks/prd-bff-canary-fit.md - the ConfigMaps replace the jar yml, so a renamed key silently falls back to its default in production",
+        "node scripts/osv-scan.mjs exits 0 (zero CRITICAL) and its summary is pasted into progress.txt. Any HIGH findings are listed in progress.txt and fixed when a managed-version property override to a fixed patch exists",
+        "Repo-root CLAUDE.md header updated from 'Spring Boot 3.5.x / Spring Security 6.5.x' to 'Spring Boot 4.2.x / Spring Security 7.2.x'; DockerfileInjectionPathTest still passes",
+        "Tests pass",
+        "Typecheck passes"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-001",
+      "title": "Permit the prefixed health probe endpoints",
+      "description": "As an operator, I want the Kubernetes probes to reach the actuator health endpoints without authentication, so that a broken pod actually fails its probes.",
+      "acceptanceCriteria": [
+        "SecurityConfig permitAll adds contextPrefix + \"/actuator/health\" and contextPrefix + \"/actuator/health/**\"; the existing unprefixed \"/actuator/health\" and \"/actuator/health/**\" entries stay",
+        "No other actuator path is added to permitAll: .../actuator/mappings and .../actuator/info still require authentication",
+        "New test backend/src/test/java/com/example/epmmformquery/config/ProbeEndpointAccessTest.java (@SpringBootTest + MockMvc, test profile) with properties management.endpoints.web.base-path=/gui_epmmFormQuery/actuator and management.endpoint.health.probes.enabled=true",
+        "Test: unauthenticated GET /gui_epmmFormQuery/actuator/health/readiness -> 200, and /gui_epmmFormQuery/actuator/health/liveness -> 200",
+        "Test: neither probe response carries a Set-Cookie for __Host-JSESSIONID or JSESSIONID, and the MvcResult request's getSession(false) is null",
+        "Test: unauthenticated GET /gui_epmmFormQuery/actuator/mappings is not 200 (302 to the Keycloak authorization endpoint)",
+        "Reverse-test once: remove the two new permitAll entries, confirm the test fails, restore them; record this in progress.txt",
+        "Tests pass",
+        "Typecheck passes"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-002",
-      "title": "Wire ETag into the static resource handler and disable Last-Modified",
-      "description": "As a pilot user, I want the browser to revalidate static assets by content so that returning from canary to stable does not leave me running canary's files.",
+      "title": "Serve the external pages under the context prefix",
+      "description": "As a user who just logged out or was denied access, I want to see the logged-out / access-denied page instead of a 404.",
       "acceptanceCriteria": [
-        "In WebAppConfig.addResourceHandlers, add .setEtagGenerator(new ContentHashEtagGenerator()) and .setUseLastModified(false) to the existing registration (both methods exist on ResourceHandlerRegistration in spring-webmvc 6.2.19)",
-        "Keep .setCacheControl(CacheControl.noCache()) - cache headers must remain sourced from this one place, because ResourceHttpRequestHandler overwrites Cache-Control via response.setHeader() and would silently clobber any filter that sets it",
-        "Do NOT add spring.web.resources.cache.use-last-modified to application.yml - that property only affects Spring Boot's auto-registered handler, not the one registered manually in WebAppConfig",
-        "Add backend/src/test/java/com/example/epmmformquery/config/StaticAssetCachingTest.java using @SpringBootTest, @AutoConfigureMockMvc and @ActiveProfiles(\"test\")",
-        "REGRESSION TEST - write this one first and confirm it FAILS before making the change: GET a static asset with If-Modified-Since set to a far-future date must return 200, not 304. Returning 304 there is the exact bug being fixed",
-        "Test: a static asset response carries an ETag header and carries NO Last-Modified header",
-        "Test: GET with a matching If-None-Match returns 304",
-        "Test: GET with a non-matching If-None-Match returns 200",
-        "Test: index.html served through the SPA fallback also carries an ETag and no Last-Modified",
-        "Test: Cache-Control is still no-cache on both index.html and assets",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions"
+        "ExternalPageController mapping becomes @RequestMapping(\"${app.context-prefix:/gui_epmmFormQuery}/page\") (leading /, full path from app.context-prefix; never introduce server.servlet.context-path)",
+        "Fortify hardening unchanged: pageName is only a key into ALLOWED_PAGES, filenames are constants, reads stay confined to baseDir, nothing from the request is reflected into the response",
+        "New test backend/src/test/java/com/example/epmmformquery/web/ExternalPageRoutingTest.java: unauthenticated GET /gui_epmmFormQuery/page/logged-out -> 200 with Content-Type text/html; GET /gui_epmmFormQuery/page/access-denied -> 200",
+        "Test: GET /page/logged-out (unprefixed) is not 200",
+        "Test (extend RequiredRoleAccessTest or new): with app.security.required-role set and an authenticated user lacking it, the request is forwarded to /gui_epmmFormQuery/page/access-denied, and that URL renders 200",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 2,
-      "passes": true,
-      "notes": "Wired .setEtagGenerator(new ContentHashEtagGenerator()) + .setUseLastModified(false) into the existing WebAppConfig registration; setCacheControl(noCache()) kept, application.yml untouched. Regression test written FIRST and confirmed RED — far-future If-Modified-Since returned 304, the exact bug — then GREEN. Suite 97 -> 104 (7 new). Needed a test-only asset fixture at src/test/resources/gui_epmmFormQuery/web/assets/test-asset.js because src/main/resources ships only index.html."
+      "priority": 4,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-003",
-      "title": "Log canary evictions in CanaryEvictionFilter",
-      "description": "As an on-call engineer, I want evictions to appear in the logs so that I can tell a deliberate eviction from a fault.",
+      "title": "Document and test 'stable always on, roster decides'",
+      "description": "As an operator, I want stable to switch rostered users to canary at login without restarting stable per pilot, so that pilots no longer need the bookmarklet. CanaryTrackDecider's decision table does NOT change; the real switch is the stable Deployment env in dev/k8s (out of scope). This story makes the BFF's comments, docs and tests describe and guard that contract.",
       "acceptanceCriteria": [
-        "In CanaryEvictionFilter.doFilterInternal, log at INFO when an eviction actually occurs; today the filter only logs on exceptions, so a successful eviction is completely invisible",
-        "Use the same shape as CanarySwitch line 75 (canary {action}: redirecting to {path}) so that grep 'canary EVICT_TO_STABLE' matches on both the login-time and the navigation-time code paths",
-        "Include the resolved username and whether the cause was roster removal or the master switch being off",
-        "Do NOT log on requests that are passed through - this filter runs on every request served by the canary pod",
-        "Extend CanaryEvictionFilterTest: an eviction produces exactly one INFO log line (use Spring Boot's OutputCaptureExtension or a logback ListAppender)",
-        "Extend CanaryEvictionFilterTest: a passed-through request produces no log output",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions"
+        "backend/src/main/resources/application.yml canary block comment (currently 'Only the canary Deployment sets this true...') is rewritten: both Deployments set APP_CANARY_ENABLED=true, the pilot roster gates switching, the jar default stays false so a bare java -jar never routes anyone, and the operating order from PRD §7 (start: canary Ready -> add users; wind down: empty roster -> wait >= 90s -> canary APP_CANARY_ENABLED=false -> roll image back; never replicas: 0)",
+        "Javadoc of CanaryTrackDecider and CanaryProperties.enabled updated to the same contract; the decision table and the decide() logic are unchanged (diff shows no logic change in decide())",
+        "LoginSuccessHandlerCanaryTest gains stablePodWithMasterSwitchOnSwitchesARosteredUser: track=stable, enabled=true, user on roster, no cookie -> 302 to /gui_epmmFormQuery/web/, Set-Cookie canary=always with Path=/gui_epmmFormQuery, Cache-Control: no-store, and the ea_login_hint cookie still set",
+        "LoginSuccessHandlerCanaryTest gains stablePodWithMasterSwitchOnAndEmptyRosterSwitchesNobody",
+        "CanaryTrackDeciderTest gains rosterRemovalConvergesWithinTwoHops documenting the bounded bounce: stable (lagging roster still lists user, no cookie) -> SWITCH_TO_CANARY; canary (user not on roster, has cookie) -> EVICT_TO_STABLE; then a comment explaining that on stable the eviction filter is inert and no new login happens, so the user stays (no back-off cookie by decision)",
+        "Repo-root CLAUDE.md canary bullet updated: wind-down order is empty the roster -> wait >= 90s -> canary APP_CANARY_ENABLED=false -> image rollback (replaces 'APP_CANARY_ENABLED=false + rolling the image back'), and stable runs with the master switch on",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 3,
-      "passes": true,
-      "notes": "doFilterInternal now logs `canary EVICT_TO_STABLE: redirecting to {path} (user={}, cause={})` at INFO, matching CanarySwitch's prefix so one grep finds both exits. shouldEvict -> evictionFor returning a private `Eviction(username, cause)` record (null = pass through), so the log reports the same username the decision used instead of recomputing it. Cause is master-switch-off vs roster-removal. Log assertions folded into the shared assertEvicted/assertPassedThrough helpers, so all 5 eviction cases and all 6 pass-through cases guard it, plus 3 named tests. RED first: 5 failures, all `an eviction must log exactly one line`. Suite 104 -> 107."
+      "priority": 5,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-004",
-      "title": "Add the self-service canary leave endpoint",
-      "description": "As a pilot user, I want to return to stable by visiting a URL so that a broken canary frontend does not trap me with no way out.",
+      "title": "One log shape for every canary exit, including login time",
+      "description": "As on-call, I want grep 'canary EVICT_TO_STABLE' to find every eviction with its user and cause, so that a login-time eviction is not ambiguous.",
       "acceptanceCriteria": [
-        "Add CanaryLeaveController in com.example.epmmformquery.canary mapping GET to the full path ${app.context-prefix}/canary/leave, written explicitly - this project deliberately does not set server.servlet.context-path and has no path-prefix configuration",
-        "Do NOT place it under /page/ - ExternalPageController maps @GetMapping(\"/{pageName:[a-z0-9-]{1,40}}\") which would capture the name, that controller is Fortify-hardened, and /gui_epmmFormQuery/page/** currently 404s anyway because that controller is mapped at bare /page",
-        "Reuse CanaryCookies.clear() to expire the cookie so Path, Secure and SameSite match exactly what CanaryCookies.issue() sent - mismatched attributes do not clear a cookie",
-        "Set Cache-Control: no-store and return 302 to app.canary.entry-path",
-        "Add the path to the permitAll list in SecurityConfig.securityFilterChain - it must work for an unauthenticated user",
-        "Make CanaryEvictionFilter pass this path through so the endpoint's own redirect is what takes effect",
-        "Add backend/src/test/java/com/example/epmmformquery/canary/CanaryLeaveControllerTest.java",
-        "Test: returns 302 to app.canary.entry-path",
-        "Test: Set-Cookie expires the canary cookie with Path=/gui_epmmFormQuery and Max-Age=0",
-        "Test: response carries Cache-Control: no-store",
-        "Test: calling it with no canary cookie present still returns 302 and does not error (idempotent)",
-        "Test: an unauthenticated request returns 302 and not 401",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions"
+        "CanarySwitch logs evictions as 'canary EVICT_TO_STABLE: redirecting to {entryPath} (user={username}, cause={cause})' where cause is master-switch-off when !props.isEnabled(), else roster-removal",
+        "The cause rule lives in ONE place used by both CanarySwitch and CanaryEvictionFilter (e.g. a static helper on CanaryTrackDecider, or the filter's existing method made package-visible) - not copy-pasted",
+        "SWITCH_TO_CANARY logs a distinct line 'canary SWITCH_TO_CANARY: redirecting to {entryPath} (user={username})' that does not start with 'canary EVICT_TO_STABLE'",
+        "user= comes from CanaryUsernames.of(authentication) (preferred_username), never Authentication.getName()",
+        "LoginSuccessHandlerCanaryTest attaches a logback ListAppender (same pattern as CanaryEvictionFilterTest, explicit setLevel(INFO) and restore) and asserts: canary-pod roster removal at login -> exactly one INFO line starting 'canary EVICT_TO_STABLE: redirecting to /gui_epmmFormQuery/web/' containing user= and cause=roster-removal; canary-pod master switch off at login -> cause=master-switch-off; stable switch -> exactly one INFO line starting 'canary SWITCH_TO_CANARY:'; NONE path -> no line starting 'canary '",
+        "CanaryEvictionFilterTest still passes unchanged in its assertions (shared cause rule must not change the filter's output)",
+        "Repo-root CLAUDE.md bullet 'All three canary exits log the same prefix, and only the exits log' amended to name the login-time SWITCH_TO_CANARY line as the one deliberate non-exit log",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 4,
-      "passes": true,
-      "notes": "CanaryLeaveController added in the canary package, mapped with @GetMapping(\"${app.canary.leave-path:...}\"). Introduced ONE property, app.canary.leave-path (= ${app.context-prefix}/canary/leave), read by all three call sites that must agree: the @GetMapping, the SecurityConfig permitAll list, and the CanaryEvictionFilter pass-through — every disagreement between them fails silently. Returns 302 to entry-path with Cache-Control: no-store and CanaryCookies.clear(); logs the shared `canary EVICT_TO_STABLE` prefix with cause=self-service, so the third exit is greppable alongside the other two. RED first: all 6 tests failed (404 on the endpoint, 302-to-Keycloak unauthenticated). Suite 107 -> 114 (+6 controller, +1 eviction pass-through)."
+      "priority": 6,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-005",
-      "title": "Replace the SPA fallback extension allow-list with a dot rule",
-      "description": "As a platform maintainer, I want the SPA fallback to behave the same for any frontend build output so that one BFF serves React and dart2js identically.",
+      "title": "Align the Dockerfile runtime stage with the track-a manifests",
+      "description": "As an operator, I want the image's defaults to match the Deployments, so that a docker run comparison or a future manifest does not inherit wrong defaults.",
       "acceptanceCriteria": [
-        "Remove the hardcoded EXT set from WebAppConfig",
-        "Replace hasExt() with a rule based on whether the last path segment contains a dot: contains a dot means treat as a file request and 404 when missing; no dot means serve index.html",
-        "Add backend/src/test/java/com/example/epmmformquery/config/SpaFallbackTest.java",
-        "Test: /gui_epmmFormQuery/web/some/deep/route returns 200 with index.html content",
-        "Test: /gui_epmmFormQuery/web/missing.js returns 404, not index.html",
-        "Test: /gui_epmmFormQuery/web/missing.dart.js.map returns 404 - this is the dart2js source map case the old allow-list served as HTML with a 200",
-        "Test: /gui_epmmFormQuery/web/missing.bin and /gui_epmmFormQuery/web/missing.webmanifest return 404",
-        "Test: the existing asset path-stripping fallback in the PathResourceResolver still resolves",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions"
+        "Repo-root Dockerfile stage 3: remove 'ENV SPRING_CONFIG_LOCATION=file:/config/application.yaml'; rewrite the NOTE comment above it to say the Deployment supplies SPRING_CONFIG_LOCATION (replace semantics) and the mounted file must be complete (dev/k8s CANARY-COMPLETE App. C)",
+        "Delete 'RUN useradd -r -u 1001 appuser' and use 'USER 1000:1000' to match runAsUser/fsGroup 1000. Do NOT 'useradd -u 1000': eclipse-temurin:17-jre (Ubuntu noble) likely already has UID 1000 (user ubuntu) and useradd would fail. Add a comment saying so",
+        "EXPOSE 8080 8081 (app port + management port planned in US-009); drop 8124",
+        "Stage 1/2 injection logic and ARG PROJECT_NAME/STATIC_DIR/APP_CLASSPATH_BASE untouched",
+        "DockerfileInjectionPathTest gains tests parsing the Dockerfile text: stage 3 has no 'ENV SPRING_CONFIG_LOCATION'; the last USER instruction is '1000' or '1000:1000'; EXPOSE lists exactly 8080 and 8081. Existing injection-path assertions still pass",
+        "If docker is available, run docker build and record the result in progress.txt; if not (it was not during the previous run), say so explicitly - do not claim a build ran",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 5,
-      "passes": true,
-      "notes": "Replaced WebAppConfig's hardcoded EXT set with looksLikeFile(path): last path segment contains a dot = file request (404 when missing), otherwise a client-side route (index.html). Both former hasExt() call sites collapse into one branch, so the path-stripping fallback and the no-slash 404 share one predicate. RED first: 3 of 8 failed with 200 instead of 404 - missing.dart.js.map, missing.bin, missing.webmanifest, i.e. exactly the outputs no one had added to the allow-list; missing.js passed already because \"js\" was listed, which is the point. Suite 114 -> 122."
+      "priority": 7,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-006",
-      "title": "Check the frontend bundle is present at startup",
-      "description": "As a platform maintainer, I want a loud error when the SPA bundle is missing so that a bad image does not silently 404 every page.",
+      "title": "Implement the /rs/gui/ping diagnostic endpoint",
+      "description": "As an operator, I want the documented unauthenticated ping to exist and tell me which track answered, so that path resolution and track can be checked with one curl.",
       "acceptanceCriteria": [
-        "On application startup, verify index.html resolves under app.frontend.resource-location",
-        "When it is missing, log at ERROR including the configured resource-location and classpath-base values",
-        "Do NOT fail startup - log and continue",
-        "Add backend/src/test/java/com/example/epmmformquery/config/FrontendBundlePresenceTest.java covering both the present and the missing case",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions"
+        "New @RestController (e.g. backend/src/main/java/com/example/epmmformquery/web/PingController.java) maps GET ${app.context-prefix:/gui_epmmFormQuery}/rs/gui/ping and returns 200 application/json {\"status\":\"ok\",\"track\":\"<app.canary.track>\"} with Cache-Control: no-store",
+        "Reads no request data, no session, and creates no HttpSession",
+        "Relies on the existing permitAll entry contextPrefix + \"/rs/gui/ping\" in SecurityConfig (no SecurityConfig change needed; if one is needed, explain why in progress.txt)",
+        "New test PingControllerTest: unauthenticated GET -> 200 with that body for track=stable and for track=canary (property override); response has no Set-Cookie for the session cookie and getSession(false) is null",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 6,
-      "passes": true,
-      "notes": "FrontendBundleCheck (config package) resolves index.html on ApplicationReadyEvent, mirroring WebAppConfig's resolver exactly — resource-location first, then the classpath-base fallback — because a check that disagrees with the handler it describes either cries wolf on a working app or stays quiet on a broken one. Missing = one ERROR naming BOTH property values (the fix is always making them agree with where the image put the files); present = one INFO. Logs and continues on purpose: failing startup would take the working API down with the frontend and strand canary cookie holders on a 503. RED was a compile failure naming the missing class (new class, no earlier behaviour to fail); the wiring test then proved the bean reacts to a real ApplicationReadyEvent, which is what stops it being a check nobody invokes. Suite 122 -> 127."
+      "priority": 8,
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-007",
-      "title": "Extract the Dockerfile and align the SPA injection path",
-      "description": "As a release engineer, I want the image build to inject the SPA where the application actually reads it so that the bundle is not silently absent.",
+      "title": "Default app.canary.cookie-path to the context prefix",
+      "description": "As an operator, I want a missing cookie-path key to fall back to a safe value, so that a ConfigMap edit cannot silently make the routing cookie host-wide and uncleanable.",
       "acceptanceCriteria": [
-        "Extract the Dockerfile from section 14 of pmc-epmmformquerygui-COMPLETE.md into a real Dockerfile at the repo root",
-        "Set STATIC_DIR so the injection destination equals app.frontend.classpath-base (gui_epmmFormQuery/web); the value carried in the doc is dist, which does not match and would 404 the entire SPA",
-        "Change the post-injection verification step so it greps the path the application actually reads - today it greps its own ${PROJECT_NAME}/${STATIC_DIR}, so it passes even when the path is wrong",
-        "Add a comment tying STATIC_DIR to app.frontend.classpath-base so the two cannot drift apart unnoticed",
-        "Update the Commands section of CLAUDE.md, which currently says the Dockerfile has not been extracted yet",
-        "mvn -B test-compile passes",
-        "mvn -B test passes with no regressions (no application code changes expected in this story)"
+        "CanaryProperties.cookiePath default changes from \"/\" to \"/gui_epmmFormQuery\"",
+        "Its javadoc explains why \"/\" was dangerous: CanaryCookies.clear() only replaces a cookie whose name, Path and Domain all match, so a '/' cookie survives the clear and strands the user on canary for 8h",
+        "CanaryPropertiesBindingTest gains cookiePathDefaultsToTheContextPrefixWhenTheKeyIsMissing: binding app.canary.* WITHOUT cookie-path yields /gui_epmmFormQuery",
+        "Tests pass",
+        "Typecheck passes"
       ],
-      "priority": 7,
-      "passes": true,
-      "notes": "Dockerfile extracted from section 14 to the repo root. STATIC_DIR dist -> web, so PROJECT_NAME/STATIC_DIR now equals app.frontend.classpath-base (gui_epmmFormQuery/web); the doc value would have 404d the entire SPA. Verification rewritten: it greps a new ARG APP_CLASSPATH_BASE (the read path copied from application.yml) instead of the PROJECT_NAME/STATIC_DIR it just injected into, and because a placeholder index.html is COMMITTED at the read path, presence alone can never fail - so the build also cmp -s the app-read index.html against the frontend build output. Added DockerfileInjectionPathTest rather than trusting a comment: RED with the doc values gave expected gui_epmmFormQuery/web but was gui_epmmFormQuery/dist. Suite 127 -> 129. Docker is not installed here, so the image build itself was NOT executed; the RUN block was syntax-checked with sh -n."
+      "priority": 9,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-008",
+      "title": "Bring docs/istio-stickiness.md up to the current DestinationRule",
+      "description": "As a new team member, I want the stickiness doc to describe what is deployed, so that I do not 'fix' a working DestinationRule back to the fragile setting.",
+      "acceptanceCriteria": [
+        "Remove the 'Current state: useSourceIp (fragile)' text and the recommendation of ttl: 0s",
+        "State the current config: consistentHash.httpCookie { name: epmm-affinity, ttl: 28800s }, citing dev/k8s/canary-manual/track-a/base/02-destinationrule.yaml",
+        "State the rule ttl >= server.servlet.session.timeout (8h), pointing to dev/k8s scripts/validate.sh check [13]",
+        "State that the session cookie must never be named epmm-affinity or JSESSIONID (prod name __Host-JSESSIONID)",
+        "grep -rn useSourceIp docs/ CLAUDE.md shows no remaining text calling useSourceIp the current state (comparisons in docs/auth-workflow.md may stay)",
+        "Typecheck passes"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-009",
+      "title": "Prometheus metrics on a separate management port 8081",
+      "description": "As an operator, I want Prometheus (via Istio metrics merging) to scrape the BFF's metrics with a track tag, without actuator being served on the user-facing port or scrapes needing to log in.",
+      "acceptanceCriteria": [
+        "backend/pom.xml adds io.micrometer:micrometer-registry-prometheus with NO explicit <version> (managed by the Boot parent)",
+        "Jar application.yml sets management.server.port: 8081, management.endpoints.web.base-path: /actuator, management.endpoints.web.exposure.include: health,info,mappings,prometheus, management.endpoint.health.probes.enabled: true, management.metrics.tags.application: pmc-epmmformquerygui, management.metrics.tags.track: ${app.canary.track}",
+        "A dedicated SecurityFilterChain bean with @Order before the main chain, whose securityMatcher matches requests whose local port equals management.server.port: permitAll /actuator/health, /actuator/health/**, /actuator/prometheus, /actuator/info, /actuator/mappings; denyAll everything else; SessionCreationPolicy.STATELESS; no oauth2Login, no CSRF, no request cache. Javadoc explains that the port is internal-only (never routed by the VirtualService) and why the chain is needed (Boot also applies springSecurityFilterChain to the management child context)",
+        "The main 8080 chain is unchanged apart from US-001's entries, which stay (they cover ConfigMaps that do not set management.server.port yet)",
+        "Existing MockMvc tests that hit /actuator/* on the main context (SecuritySmokeTest, RequiredRoleAccessTest, ProbeEndpointAccessTest) keep their meaning: make the test profile (backend/src/test/resources/application-test.yml or per-test properties) run actuator on the same port, e.g. management.server.port equal to server.port, and verify they still pass",
+        "New test backend/src/test/java/com/example/epmmformquery/config/ManagementPortTest.java: @SpringBootTest(webEnvironment = RANDOM_PORT) with server.port=0 and management.server.port=0, @LocalServerPort + @LocalManagementPort, real HTTP client (RestClient - TestRestTemplate is deprecated in Boot 4.2; redirects NOT followed)",
+        "ManagementPortTest asserts: mgmt GET /actuator/health/readiness -> 200; /actuator/health/liveness -> 200; /actuator/prometheus -> 200, Content-Type starts with text/plain or application/openmetrics-text, body contains track=\"stable\" and http_server_requests; /actuator/mappings -> 200; no mgmt response has a Set-Cookie header",
+        "ManagementPortTest asserts on the app port: GET /actuator/prometheus and GET /gui_epmmFormQuery/actuator/prometheus are not 200; GET /gui_epmmFormQuery/rs/gui/ping -> 200",
+        "Reverse-test once: remove the management chain bean, confirm ManagementPortTest fails (scrape redirected or denied), restore it; record the observed failure in progress.txt",
+        "node scripts/osv-scan.mjs exits 0 after adding micrometer-registry-prometheus",
+        "Tests pass",
+        "Typecheck passes"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-010",
+      "title": "Document the management port and canary-vs-stable metrics",
+      "description": "As an operator, I want one doc explaining where metrics live and how to compare tracks, so that the pilot sign-off can use data instead of anecdotes.",
+      "acceptanceCriteria": [
+        "New docs/observability.md: app port 8080 vs management port 8081 (internal only, not in Service/VirtualService), endpoints served on 8081 and their auth, the application and track metric tags",
+        "Explains Istio metrics merging: pod annotations prometheus.io/scrape: \"true\", prometheus.io/port: \"8081\", prometheus.io/path: /actuator/prometheus; the sidecar serves merged metrics on :15020/stats/prometheus, so the ALLOW-only AuthorizationPolicy needs no change",
+        "Includes the PromQL comparing 5xx ratio per track: sum by (track) (rate(http_server_requests_seconds_count{status=~\"5..\"}[5m])) / sum by (track) (rate(http_server_requests_seconds_count[5m]))",
+        "States the rollout order from PRD §7: image with US-001+US-009 first; then ONE apply that sets management.server.port/base-path in the ConfigMap AND moves probes to 8081 /actuator/health/{readiness,liveness} - half of it gives 404 probes",
+        "Repo-root CLAUDE.md documentation list gains a line for docs/observability.md, and its Critical constraints gain a bullet: actuator lives on management port 8081 behind its own port-matched SecurityFilterChain; do not route 8081 through the gateway or merge the chain into the main one",
+        "Typecheck passes"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
     }
   ]
 }
