@@ -76,6 +76,10 @@ public class WebAppConfig implements WebMvcConfigurer {
                 .addResolver(new PathResourceResolver() {
                     @Override
                     protected Resource getResource(String path, Resource location) throws IOException {
+                        // 0. SPA at the root: backend namespaces are never React
+                        //    routes, so an unmapped one is a genuine 404.
+                        if (isBackendNamespaceAtRoot(path)) return null;
+
                         // 1. Direct lookup in resourceLocation
                         Resource r = location.createRelative(path);
                         if (r.exists() && r.isReadable()) return r;
@@ -127,6 +131,24 @@ public class WebAppConfig implements WebMvcConfigurer {
      * time the route is opened, and is fixed in the frontend's route design,
      * where the allow-list's failure was a silent blank page carrying a 200.
      */
+    /**
+     * First path segments the backend owns. Only consulted when the SPA is served
+     * at the root (url-prefix ""), where its handler is /** and would otherwise
+     * answer an API typo or a missing actuator endpoint with 200 index.html.
+     * React routes must not use these names. Guard: RootPathDeploymentTest.
+     */
+    static final java.util.Set<String> BACKEND_NAMESPACES = java.util.Set.of(
+            "rs", "actuator", "oauth2", "login", "logout", "page", "canary", "error");
+
+    private boolean isBackendNamespaceAtRoot(String path) {
+        if (!urlPrefix.isEmpty()) {
+            return false;
+        }
+        String p = path.startsWith("/") ? path.substring(1) : path;
+        int slash = p.indexOf('/');
+        return BACKEND_NAMESPACES.contains(slash < 0 ? p : p.substring(0, slash));
+    }
+
     private boolean looksLikeFile(String path) {
         int slash = path.lastIndexOf('/');
         String tail = slash < 0 ? path : path.substring(slash + 1);

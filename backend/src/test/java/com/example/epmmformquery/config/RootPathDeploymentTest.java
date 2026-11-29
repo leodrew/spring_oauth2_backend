@@ -10,6 +10,8 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -179,6 +181,22 @@ class RootPathDeploymentTest {
         mockMvc.perform(get("/rs/gui/ping").with(oauth2Login()))
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("\"status\":\"ok\"")));
+    }
+
+    /**
+     * At the root the SPA handler is /**, so without a reserved list every path
+     * the backend does not map would answer 200 index.html: an API typo would
+     * hand fetch() HTML, and actuator would look present on the app port. These
+     * backend namespaces must 404 instead, and so cannot be React routes.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/rs/no-such-endpoint", "/rs/gui/typo", "/actuator/env", "/oauth2/typo",
+            "/login/typo", "/logout/typo", "/page/a/b", "/canary/typo", "/error/typo"})
+    void unmappedBackendPathsAre404NotIndexHtml(String path) throws Exception {
+        MvcResult r = mockMvc.perform(get(path).with(oauth2Login())).andReturn();
+        assertThat(r.getResponse().getStatus()).as(path).isEqualTo(404);
+        assertThat(r.getResponse().getContentAsString()).as(path).doesNotContain(INDEX_MARKER);
     }
 
     // --- every app cookie is Path=/ on issue AND clear ----------------------
