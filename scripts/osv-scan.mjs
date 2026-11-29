@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // CVE gate for the shipped (runtime-scope) Maven dependencies, using OSV.dev.
 //
-//   node scripts/osv-scan.mjs [--fail-on=critical|high] [--offline]
+//   node scripts/osv-scan.mjs [--fail-on=critical|high] [--offline] [--deps-file=<path>]
+//
+// --deps-file reads a pre-resolved `mvn dependency:list` output instead of
+// running Maven; OSV_API_URL overrides the OSV base URL. Both exist so the
+// exit-code contract can be tested offline (scripts/osv-scan.test.mjs,
+// `node --test scripts/osv-scan.test.mjs`).
 //
 // Why this exists: `mvn -P security-scan verify` (OWASP dependency-check)
 // needs an NVD API key, which not every machine has — so it cannot be the gate
@@ -10,7 +15,10 @@
 //
 // Exit codes (the contract callers rely on):
 //   0  clean: no finding at or above --fail-on
-//   1  at least one finding at or above --fail-on (default: CRITICAL)
+//   1  at least one finding at or above --fail-on (default: CRITICAL), or an
+//      advisory with no severity rating (UNKNOWN). Unrated fails CLOSED: an
+//      advisory we cannot rank might be critical, so it must be triaged by
+//      hand, never waved through.
 //   2  Maven or OSV could not be reached / answered garbage. A failure to
 //      LOOK is never reported as clean — "no data" and "no vulns" must not
 //      share an exit code, or a network blip silently passes the gate.
@@ -26,16 +34,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const OSV = 'https://api.osv.dev/v1';
+const OSV = process.env.OSV_API_URL || 'https://api.osv.dev/v1';
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MODERATE', 'LOW', 'UNKNOWN'];
 const RANK = Object.fromEntries(SEVERITIES.map((s, i) => [s, i]));
 
 class ScanError extends Error {}
 
 function parseArgs(argv) {
-  const opts = { failOn: 'CRITICAL', offline: false };
+  const opts = { failOn: 'CRITICAL', offline: false, depsFile: null };
   for (const arg of argv) {
     if (arg === '--offline') opts.offline = true;
+    else if (arg.startsWith('--deps-file=')) opts.depsFile = arg.slice('--deps-file='.length);
     else if (arg.startsWith('--fail-on=')) {
       const level = arg.slice('--fail-on='.length).toUpperCase();
       if (level !== 'CRITICAL' && level !== 'HIGH') {
@@ -43,7 +52,7 @@ function parseArgs(argv) {
       }
       opts.failOn = level;
     } else {
-      throw new ScanError(`unknown argument "${arg}" (usage: node scripts/osv-scan.mjs [--fail-on=critical|high] [--offline])`);
+      throw new ScanError(`unknown argument "${arg}" (usage: node scripts/osv-scan.mjs [--fail-on=critical|high] [--offline] [--deps-file=<path>])`);
     }
   }
   return opts;
@@ -163,6 +172,14 @@ function fixedVersions(vuln, pkgName) {
   return fixed.size ? [...fixed].join(', ') : 'no fix';
 }
 
+function readDepsFile(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (e) {
+    throw new ScanError(`cannot read --deps-file ${path}: ${e.message}`);
+  }
+}
+
 function severityOf(vuln) {
   const s = String(vuln.database_specific?.severity || '').toUpperCase();
   return s in RANK ? s : 'UNKNOWN';
@@ -173,7 +190,9 @@ function severityOf(vuln) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const deps = listRuntimeDependencies(join(repoRoot, 'backend'), opts.offline);
+  const deps = opts.depsFile
+    ? parseDependencyList(readDepsFile(opts.depsFile))
+    : listRuntimeDependencies(join(repoRoot, 'backend'), opts.offline);
   if (deps.length === 0) throw new ScanError('Maven listed no runtime dependencies — refusing to report clean');
 
   const idsPerDep = await queryBatch(deps);
@@ -199,8 +218,10 @@ async function main() {
   console.log(`Summary: ${SEVERITIES.map((s) => `${s}=${counts[s]}`).join(' ')}`);
 
   const failing = findings.filter((f) => RANK[f.severity] <= RANK[opts.failOn]).length;
-  if (failing > 0) {
-    console.log(`FAIL: ${failing} finding(s) at or above ${opts.failOn}`);
+  const unrated = counts.UNKNOWN;
+  if (failing > 0 || unrated > 0) {
+    if (failing > 0) console.log(`FAIL: ${failing} finding(s) at or above ${opts.failOn}`);
+    if (unrated > 0) console.log(`FAIL: ${unrated} finding(s) with no severity rating (UNKNOWN) — triage them by hand`);
     return 1;
   }
   console.log(`OK: nothing at or above ${opts.failOn}`);
