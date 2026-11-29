@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 143.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 145.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -28,6 +28,7 @@ Started: Sun Nov 29 13:58:00 2026
 - **Boot 4 (since US-012): the first `mvn` after any Boot/plugin version change must run ONLINE.** `-o` fails with "has not been downloaded" even for plugins (Boot 4.2 manages surefire 3.6.1). Test-support classes moved per module: `@AutoConfigureMockMvc` is `org.springframework.boot.webmvc.test.autoconfigure` (from `spring-boot-starter-webmvc-test`). MVC serializes with Jackson 3 (`tools.jackson.databind`); `com.fasterxml.jackson.databind` is no longer on the classpath, only the `com.fasterxml.jackson.annotation` annotations remain.
 - **To check a property key against a Boot version, read the jars, not the docs**: unzip `META-INF/spring-configuration-metadata.json` from every `~/.m2/.../org/springframework/boot/*/<ver>/*.jar`; renamed keys keep an entry with `deprecation.replacement` (`level: error` = already unbound). Remember Boot also rejects old+new set together for some renames (`MutuallyExclusiveConfigurationPropertiesException`).
 - **Never run two `mvn` commands in parallel, and expect `clean` to fail on OneDrive locks** ("Failed to delete targetasses..."). Run builds sequentially; if `clean` fails, `rm -rf target` (retry) and build without `clean`.
+- **spring-security-test's `csrf()` post-processor permanently mutates the CACHED context**: it swaps the CsrfFilter's repository for `TestCsrfTokenRepository(new HttpSessionCsrfTokenRepository())`, so after `CsrfConfigTest` runs, every later test sharing that context gets an HttpSession on every request. Any "creates no session" assertion must run in its own context (add a distinguishing `@SpringBootTest(properties = ...)`), or it passes alone and fails in the full suite. See `PingControllerTest`.
 ---
 
 ## 2026-11-29 14:10 - US-011
@@ -151,4 +152,13 @@ Started: Sun Nov 29 13:58:00 2026
   - The track-a manifests live OUTSIDE this git repo (`dev/k8s/canary-manual/track-a/release/`). Their Chinese comments (20-deployment-stable.yaml ~L108-121, 21-deployment-canary.yaml ~L88) still cite "image Dockerfile:120 ENV SPRING_CONFIG_LOCATION" — now stale; left untouched here, update them in the k8s repo.
   - US-009 must actually make the management port 8081 (EXPOSE already says so); the Deployments currently declare only containerPort 8080.
   - To parse one Dockerfile stage in a test: reset the line buffer on every `FROM`, so what remains is the last (runtime) stage.
+---
+
+## 2026-11-29 - US-006
+- Implemented `PingController`: GET `${app.context-prefix}/rs/gui/ping` -> 200 `{"status":"ok","track":"<app.canary.track>"}`, `Cache-Control: no-store`, no parameters, no session. Track comes from `CanaryProperties` (same source as `UserInfo.track`). No SecurityConfig change needed: the existing `contextPrefix + "/rs/gui/ping"` permitAll entry covers it.
+- Files changed: backend/src/main/java/com/example/epmmformquery/web/PingController.java (new), backend/src/test/java/com/example/epmmformquery/web/PingControllerTest.java (new, @Nested stable/canary contexts), backend/src/test/java/com/example/epmmformquery/SecuritySmokeTest.java (`pingIsPublic` expected 404 "no controller exists"; now expects 200).
+- Tests: 145 (was 143), all green. No pom change, so no OSV scan needed.
+- **Learnings for future iterations:**
+  - The sessionless assertion passed when run alone and failed in the full suite. The cause: `CsrfConfigTest` uses `csrf()`, which permanently replaces the cached context's CSRF repo with a session-backed one. Fixed by giving the stable case its own context (explicit `app.canary.track=stable`). Production uses `CookieCsrfTokenRepository` and does not create a session (see Codebase Patterns).
+  - Debug order-dependent failures by running `-Dtest=<suspect>,<victim>` in small batches. Four mvn runs found the culprit here.
 ---

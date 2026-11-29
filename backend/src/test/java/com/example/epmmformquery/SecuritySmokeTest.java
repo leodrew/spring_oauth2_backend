@@ -35,9 +35,9 @@ class SecuritySmokeTest {
 
     @Test
     void pingIsPublic() throws Exception {
-        // permitAll'd in SecurityConfig; no controller exists so security-pass = 404
+        // permitAll in SecurityConfig and served by PingController: anonymous = 200
         mockMvc.perform(get("/gui_epmmFormQuery/rs/gui/ping"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk());
     }
 
     @Test
