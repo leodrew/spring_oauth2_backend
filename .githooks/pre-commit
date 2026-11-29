@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Pre-commit guardrail. Enable once per clone:  git config core.hooksPath .githooks
+#
+# Runs only the checks the staged paths can break:
+#   backend/**            -> mvn -o -B -q test      (from backend/)
+#   backend/pom.xml       -> node scripts/osv-scan.mjs  (zero CRITICAL; exit 2 = could not look, also blocks)
+#   scripts/osv-scan*     -> node --test scripts/osv-scan.test.mjs
+#   Dockerfile            -> DockerfileInjectionPathTest
+# Note: checks run against the WORKING TREE, not the index — stage everything you
+# changed, or a passing hook may vouch for code you are not committing.
+# Bypass only for a commit that touches none of the above: git commit --no-verify
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+staged="$(git diff --cached --name-only --diff-filter=ACMRD)"
+has() { grep -qE "$1" <<<"$staged"; }
+log="$(mktemp)"; trap 'rm -f "$log"' EXIT
+# Quiet on success; on failure show only Maven's summary lines, not the test logs.
+mvn_test() {
+  if (cd "$root/backend" && mvn -o -B -q test "$@") >"$log" 2>&1; then return 0; fi
+  grep -E '^\[ERROR\] +(Tests run|[A-Za-z]+Test[.>]|Failures|Errors|Failed|COMPILATION|/)' "$log" | head -20
+  return 1
+}
+
+if has '^backend/' ; then
+  echo "pre-commit: backend changed -> mvn -o -B -q test"
+  mvn_test || { echo "pre-commit: tests FAILED"; exit 1; }
+elif has '^Dockerfile$' ; then
+  echo "pre-commit: Dockerfile changed -> DockerfileInjectionPathTest"
+  mvn_test -Dtest=DockerfileInjectionPathTest || { echo "pre-commit: DockerfileInjectionPathTest FAILED"; exit 1; }
+fi
+
+if has '^backend/pom\.xml$' ; then
+  echo "pre-commit: pom.xml changed -> CVE gate"
+  node "$root/scripts/osv-scan.mjs" || { echo "pre-commit: CVE gate failed (1 = CRITICAL/unrated, 2 = could not look)"; exit 1; }
+fi
+
+if has '^scripts/osv-scan' ; then
+  echo "pre-commit: osv-scan changed -> its contract tests"
+  node --test "$root/scripts/osv-scan.test.mjs" >/dev/null || { echo "pre-commit: osv-scan tests FAILED"; exit 1; }
+fi
