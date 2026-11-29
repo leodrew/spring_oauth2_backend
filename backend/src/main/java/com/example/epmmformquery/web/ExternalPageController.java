@@ -32,9 +32,18 @@ import org.springframework.web.bind.annotation.RestController;
  * readPage() is the single file reader; it only ever receives constant
  * filenames (allow-list value or the configured fallback name), never request
  * data, and confines every read to baseDir.
+ *
+ * The mapping carries the FULL prefix, read from app.context-prefix, because
+ * there is no server.servlet.context-path (deliberately — see
+ * application.yml). Every URL that sends people here is built from that same
+ * property: Keycloak's post-logout redirect ({prefix}/page/logged-out), the
+ * accessDeniedPage forward and the permitAll entry ({prefix}/page/**) in
+ * SecurityConfig. A bare "/page" mapping matched none of them, so every
+ * logout and every denial ended on a 404 (ExternalPageRoutingTest and
+ * RequiredRoleAccessTest guard this).
  */
 @RestController
-@RequestMapping("/page")
+@RequestMapping("${app.context-prefix:/gui_epmmFormQuery}/page")
 public class ExternalPageController {
 
     private static final Logger log = LoggerFactory.getLogger(ExternalPageController.class);

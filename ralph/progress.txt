@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 132.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 136.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -99,4 +99,18 @@ Started: Sun Nov 29 13:58:00 2026
   - A test can override `management.endpoints.web.base-path` via `@SpringBootTest(properties=...)`; with the base path changed in the SAME context the main filter chain sees the prefixed URLs, so MockMvc exercises the real permitAll list (no separate management port here — that's US-009, where the child-context chain changes this).
   - `application.yml` only exposes `health, info`; a test asserting "mappings needs login" must expose `mappings` too, otherwise a 302 could also come from a non-existent endpoint and prove nothing about the permit list.
   - Writing the test before the fix doubles as the PRD's "reverse-test once" evidence.
+---
+
+## 2026-11-29 16:05 - US-002
+- `ExternalPageController` mapping `/page` -> `${app.context-prefix:/gui_epmmFormQuery}/page`; javadoc explains why (no context-path; post-logout redirect, accessDeniedPage forward and `/page/**` permitAll are all built from app.context-prefix). Fortify hardening untouched (allow-list, constant filenames, baseDir confinement, no reflection).
+- New `backend/src/test/java/com/example/epmmformquery/web/ExternalPageRoutingTest.java`: prefixed logged-out / access-denied -> 200 text/html unauthenticated; unprefixed `/page/logged-out` -> not 200.
+- `RequiredRoleAccessTest`: new case — user lacking the role is forwarded to `/gui_epmmFormQuery/page/access-denied`, and that URL renders 200 for the same user.
+- RED observed before the fix: both prefixed-page tests failed (`expected: 200`, was 404). The role-test case was added after that run (perl insert missed on CRLF), so its RED is by reasoning (same 404 handler gap), not observed.
+- Tests: 136/136 (132 + 4). Typecheck passes.
+- Workspace `CLAUDE.md`: the ExternalPageController constraint now records the prefixed mapping.
+- Files: `ExternalPageController.java`, `ExternalPageRoutingTest.java` (new), `RequiredRoleAccessTest.java`, `CLAUDE.md`, `ralph/prd.json`, `ralph/progress.txt`.
+- **Learnings for future iterations:**
+  - No page HTML files exist under the test working dir, so the controller answers with its EMERGENCY_HTML at 200 text/html — tests can assert routing without fixtures.
+  - `accessDeniedPage()` forwards; MockMvc records it (`forwardedUrl(...)`) but does not execute it, so assert the target URL with a second request.
+  - `perl -0pi` replacements on existing CRLF test files miss silently (`\n` vs `\r\n`); use the Edit tool for multi-line inserts into existing files.
 ---

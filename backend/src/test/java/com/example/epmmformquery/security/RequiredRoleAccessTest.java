@@ -10,6 +10,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oauth2Login;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.forwardedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -39,6 +40,20 @@ class RequiredRoleAccessTest {
                                 new SimpleGrantedAuthority("OIDC_USER"),
                                 new SimpleGrantedAuthority("ROLE_epmm-user"))))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void userWithoutTheRoleIsForwardedToThePrefixedAccessDeniedPageWhichRenders() throws Exception {
+        // accessDeniedPage() forwards; MockMvc records the forward without
+        // executing it, so the target is requested separately with the same
+        // user. Before US-002 that forward target had no handler (404).
+        mockMvc.perform(get("/gui_epmmFormQuery/rs/gui/data")
+                        .with(oauth2Login().authorities(new SimpleGrantedAuthority("OIDC_USER"))))
+                .andExpect(forwardedUrl("/gui_epmmFormQuery/page/access-denied"));
+
+        mockMvc.perform(get("/gui_epmmFormQuery/page/access-denied")
+                        .with(oauth2Login().authorities(new SimpleGrantedAuthority("OIDC_USER"))))
+                .andExpect(status().isOk());
     }
 
     @Test
