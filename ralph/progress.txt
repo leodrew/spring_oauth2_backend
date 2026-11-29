@@ -4,7 +4,7 @@ Started: Sun Nov 29 13:58:00 2026
 
 ## Codebase Patterns
 - **This is a Maven/Java project, not TypeScript.** Typecheck = `mvn -B test-compile`, tests = `mvn -B test`. BOTH must be run from `backend/`, not the repo root. Add `-o` (offline) — the local repo is fully populated and it cuts the run to ~10s.
-- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 129.
+- **Baseline test count is tracked.** It was 92 at the start of ralph/canary-static-assets and 129 at the start of ralph/bff-canary-fit. Every story must only ever ADD tests; if the total drops, something regressed. Current total: 132.
 - **Comments explain WHY, at length.** Every class in this codebase opens with a javadoc explaining what breaks if the code is changed naively (see `CanaryUsernames`, `WebAppConfig`). Match that density — a bare class with no rationale is off-pattern here.
 - **Tests use JUnit 5 + AssertJ** (`static org.assertj.core.api.Assertions.assertThat`), never JUnit assertions. Test classes are package-private (`class FooTest`), methods are package-private and named as sentences describing the guarantee, not `testFoo()`.
 - **To assert on log output, use a logback `ListAppender<ILoggingEvent>`**, not `OutputCaptureExtension` — it exposes `getLevel()` and `getFormattedMessage()`, so "exactly one line, at INFO" is directly assertable. Cast `LoggerFactory.getLogger(X.class)` to `ch.qos.logback.classic.Logger`, attach in `@BeforeEach` / detach in `@AfterEach`, and `setLevel(Level.INFO)` explicitly (restore with `setLevel(null)`): surefire uses one JVM, so an earlier `@SpringBootTest` has already reconfigured logback and inheriting that makes the assertion order-dependent. See `CanaryEvictionFilterTest`.
@@ -86,4 +86,17 @@ Started: Sun Nov 29 13:58:00 2026
   - The first build after the bump must run online: Boot 4.2 manages surefire 3.6.1, and `-o` fails on that even after `test-compile` succeeded.
   - US-009 (Prometheus / management port) is now on Boot 4: `management.server.port`, `management.endpoints.web.base-path` and `management.metrics.tags.*` must be checked against Boot 4.2 metadata, not 3.5 docs. Prometheus needs `micrometer-registry-prometheus`; check the BOM for a Boot 4 starter first (`spring-boot-starter-micrometer-metrics` exists).
   - Main code needed no changes: Spring Security 7 kept every API this app uses (`PathPatternRequestMatcher`, `OidcClientInitiatedLogoutSuccessHandler`, `CookieCsrfTokenRepository` customizer, `HttpStatusEntryPoint`).
+---
+
+## 2026-11-29 15:40 - US-001
+- `SecurityConfig` permitAll gains `contextPrefix + "/actuator/health"` and `contextPrefix + "/actuator/health/**"` (unprefixed pair kept). Nothing else under actuator opened.
+- New `backend/src/test/java/com/example/epmmformquery/config/ProbeEndpointAccessTest.java` (@SpringBootTest + MockMvc, test profile, base-path `/gui_epmmFormQuery/actuator`, probes enabled, exposure `health,info,mappings` so the "still needs login" check exercises real endpoints): readiness/liveness -> 200 with no `__Host-JSESSIONID`/`JSESSIONID` Set-Cookie and `getSession(false) == null`; `mappings` and `info` -> 302 to `/gui_epmmFormQuery/oauth2/authorization/keycloak`.
+- Reverse-test: the test was written and run FIRST against the unchanged SecurityConfig (i.e. without the two entries) -> readiness and liveness both failed `expected: 200 but was: 302`, mappings/info case passed. After adding the entries: 3/3 green.
+- Tests: 132/132 (129 + 3). Typecheck (test-compile) passes.
+- Workspace `CLAUDE.md` Critical constraints: new bullet "Probe paths are permitAll in BOTH forms, health only".
+- Files: `backend/src/main/java/.../config/SecurityConfig.java`, `backend/src/test/java/.../config/ProbeEndpointAccessTest.java`, `CLAUDE.md`, `ralph/prd.json`, `ralph/progress.txt`.
+- **Learnings for future iterations:**
+  - A test can override `management.endpoints.web.base-path` via `@SpringBootTest(properties=...)`; with the base path changed in the SAME context the main filter chain sees the prefixed URLs, so MockMvc exercises the real permitAll list (no separate management port here — that's US-009, where the child-context chain changes this).
+  - `application.yml` only exposes `health, info`; a test asserting "mappings needs login" must expose `mappings` too, otherwise a 302 could also come from a non-existent endpoint and prove nothing about the permit list.
+  - Writing the test before the fix doubles as the PRD's "reverse-test once" evidence.
 ---

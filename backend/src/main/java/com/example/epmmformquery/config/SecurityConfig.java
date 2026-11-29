@@ -171,6 +171,14 @@ public class SecurityConfig {
                 a.requestMatchers(
                         "/actuator/health",
                         "/actuator/health/**",
+                        // The deployed actuator lives under the prefix (no
+                        // context-path, see application.yml). Without these the
+                        // kubelet probe gets a 302 chain ending at Keycloak,
+                        // which kubelet counts as SUCCESS — a DOWN pod would
+                        // still pass. Health ONLY: mappings/info stay behind
+                        // login (ProbeEndpointAccessTest guards both halves).
+                        contextPrefix + "/actuator/health",
+                        contextPrefix + "/actuator/health/**",
                         "/error",
                         "/favicon.ico",
                         contextPrefix + "/page/**",
