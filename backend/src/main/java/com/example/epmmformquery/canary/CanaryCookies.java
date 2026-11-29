@@ -17,7 +17,7 @@ public class CanaryCookies {
 
     private final CanaryProperties props;
 
-    /** app.canary.cookie-path when set, otherwise the context prefix (default /gui_epmmFormQuery, never "/"). */
+    /** app.canary.cookie-path when set, otherwise the context prefix (default /gui_epmmFormQuery); "/" only when the prefix is empty (root deployment). */
     private final String path;
 
     public CanaryCookies(CanaryProperties props,

@@ -253,7 +253,7 @@ that I do not "fix" a working DestinationRule back to the fragile setting.
 - FR-6: A login-time switch to canary must log exactly one INFO line starting `canary SWITCH_TO_CANARY:`.
 - FR-7: The image must not set `SPRING_CONFIG_LOCATION`, must run as UID 1000, and must expose exactly 8080 and 8081.
 - FR-8: `GET {context-prefix}/rs/gui/ping` must return 200 `{"status":"ok","track":"<track>"}` without authentication or session creation.
-- FR-9: When `app.canary.cookie-path` is absent, the routing cookie Path must equal `app.context-prefix` (`/gui_epmmFormQuery` when that is absent too), never `/`.
+- FR-9: When `app.canary.cookie-path` is absent, the routing cookie Path must equal `app.context-prefix` (`/gui_epmmFormQuery` when that is absent too), never a `/` that ignores the prefix. An empty prefix (root deployment) means Path `/`.
 - FR-10: All actuator endpoints must be served on management port 8081 under `/actuator`. On 8081, health, prometheus, info and mappings answer without authentication or session creation; any other path is denied.
 - FR-11: `/actuator/prometheus` must expose Micrometer metrics tagged `application="pmc-epmmformquerygui"` and `track="<app.canary.track>"`.
 - FR-12: The app port 8080 must no longer serve actuator endpoints once `management.server.port` is set.

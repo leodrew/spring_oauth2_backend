@@ -175,7 +175,7 @@ spring:
             client-secret: ${KEYCLOAK_CLIENT_SECRET}
             authorization-grant-type: authorization_code
             scope: openid, profile, email
-            redirect-uri: "{baseUrl}/gui_epmmFormQuery/login/oauth2/code/{registrationId}"
+            redirect-uri: "{baseUrl}${app.context-prefix}/login/oauth2/code/{registrationId}"
         provider:
           keycloak:
             issuer-uri: ${KEYCLOAK_ISSUER_URI}

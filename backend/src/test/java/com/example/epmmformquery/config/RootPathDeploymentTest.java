@@ -11,7 +11,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -134,6 +137,27 @@ class RootPathDeploymentTest {
                 .andExpect(status().isFound())
                 .andReturn().getResponse().getRedirectedUrl();
         assertThat(location).contains("redirect_uri=http://localhost/login/oauth2/code/keycloak");
+    }
+
+    /**
+     * The MockMvc case above runs under the test profile, whose
+     * application-test.yml sets its own redirect-uri, so it cannot see the jar
+     * yml. This reads the SHIPPED value: a literal prefix there sends Keycloak
+     * back to /gui_epmmFormQuery/login/... while the callback matcher listens on
+     * ${app.context-prefix}/login/oauth2/code/*, and a root login never completes.
+     */
+    @Test
+    void theJarYmlBuildsTheRedirectUriFromTheContextPrefix() throws IOException {
+        Object redirectUri = null;
+        for (PropertySource<?> doc : new YamlPropertySourceLoader()
+                .load("jar-yml", new ClassPathResource("application.yml"))) {
+            if (redirectUri == null) {
+                redirectUri = doc.getProperty(
+                        "spring.security.oauth2.client.registration.keycloak.redirect-uri");
+            }
+        }
+        assertThat(String.valueOf(redirectUri))
+                .isEqualTo("{baseUrl}${app.context-prefix}/login/oauth2/code/{registrationId}");
     }
 
     // --- SPA at the root ---------------------------------------------------
